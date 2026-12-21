@@ -154,13 +154,14 @@ fun VoiceCommandsScreen(onBack: () -> Unit, viewModel: VoiceCommandsViewModel = 
 
         ModelsSection(++number, c.missing, downloading, viewModel::downloadModels) { viewModel.importModel(context.contentResolver, it) }
 
-        if (c.config.routes.any { it.destination == Destination.HomeAssistant }) {
+        val geniusMode = c.config.geniusPrimary && c.config.geniusUrl.isNotBlank()
+        if (!geniusMode && c.config.routes.any { it.destination == Destination.HomeAssistant }) {
             HomeAssistantSection(++number, c.config, test, viewModel::saveHomeAssistant, viewModel::setPipeline)
         }
-        if (c.config.routes.any { it.destination == Destination.Hermes }) {
+        if (!geniusMode && c.config.routes.any { it.destination == Destination.Hermes }) {
             HermesSection(++number, c.config, hermesTest, viewModel::saveHermes)
         }
-        if (c.config.routes.any { it.destination == Destination.Agent }) {
+        if (!geniusMode && c.config.routes.any { it.destination == Destination.Agent }) {
             AgentSection(
                 number = ++number,
                 config = c.config,

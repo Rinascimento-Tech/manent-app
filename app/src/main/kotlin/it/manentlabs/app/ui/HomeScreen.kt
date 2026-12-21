@@ -15,15 +15,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import it.manentlabs.app.R
-import it.manentlabs.app.gateway.ui.GatewaySection
 import it.manentlabs.app.recording.ui.RecordingsSection
 import it.manentlabs.app.ui.theme.Hairline
 import it.manentlabs.app.ui.theme.Manent
 import it.manentlabs.app.ui.theme.ManentPage
+import it.manentlabs.app.voice.genius.ui.GeniusSection
 import it.manentlabs.app.voice.ui.VoiceSection
 import it.manentlabs.app.wearable.omi.ui.OmiSection
 
-/** One page, in numbered sections: the pendant, recordings, voice commands, the Omnesis gateway. */
+/** One clean page, in numbered sections: the wearable, recordings, voice commands, and Genius OS. */
 @Composable
 fun HomeScreen(
     onConnectGateway: () -> Unit,
@@ -36,7 +36,7 @@ fun HomeScreen(
         OmiSection(number = 1)
         RecordingsSection(number = 2, onOpen = onRecordings)
         VoiceSection(number = 3, onSettings = onVoiceCommands)
-        GatewaySection(number = 4, onConnect = onConnectGateway, onSelfVoice = onSelfVoice, onKnownVoices = onKnownVoices)
+        GeniusSection(number = 4)
         Footer()
     }
 }

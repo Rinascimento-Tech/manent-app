@@ -58,6 +58,15 @@ class GeniusSyncClient @Inject constructor(@VoiceHttp http: OkHttpClient) {
     /** Zero-latency read of the last synced context snapshot (never blocks voice dispatch). */
     fun cachedContext(): RemoteGeniusContext? = cached
 
+    /** Checks `GET /health` on a Genius server. Blocking. */
+    fun checkHealth(baseUrl: String): Boolean {
+        val url = endpoint(baseUrl, "/health") ?: return false
+        val req = Request.Builder().url(url).get().build()
+        return runCatching {
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     /**
      * Single-address Personal OS turn: sends spoken text + passive place signals to `POST /genius/turn`.
      * Genius resolves the place, loads the right MCP servers, runs the LLM, records memory, and returns
