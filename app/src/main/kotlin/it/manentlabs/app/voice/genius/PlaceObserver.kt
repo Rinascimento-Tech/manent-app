@@ -158,6 +158,25 @@ class PlaceDiscoveryEngine(
         return discovered.distinctBy { it.id }
     }
 
+    /** Rename an auto-discovered place (e.g. after OSM Nominatim lookup). */
+    fun renameDiscoveredPlace(placeId: String, newName: String): VisitLogSnapshot {
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return snapshot
+        var changed = false
+        val updated = snapshot.discoveredPlaces.map { p ->
+            if (p.id == placeId && p.name != cleaned) {
+                changed = true
+                p.copy(name = cleaned)
+            } else {
+                p
+            }
+        }
+        if (changed) {
+            snapshot = snapshot.copy(discoveredPlaces = updated)
+        }
+        return snapshot
+    }
+
     companion object {
         const val HOME_NAME = "Casa"
         const val CLUSTER_RADIUS_M = 120.0
@@ -173,10 +192,12 @@ class PlaceDiscoveryEngine(
 class PlaceObserver @Inject constructor(
     @ApplicationContext context: Context,
     private val placeResolver: PlaceResolver,
+    private val osmNamer: OsmPlaceNamer,
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
     private val engine = PlaceDiscoveryEngine(load())
+    private val lookupAttemptedIds = mutableSetOf<String>()
 
     /** Merge user-configured places with auto-discovered ones (user places take precedence). */
     fun allPlaces(configuredPlaces: List<KnownPlace>): List<KnownPlace> = synchronized(lock) {
@@ -184,11 +205,21 @@ class PlaceObserver @Inject constructor(
         configuredPlaces + engine.snapshot().discoveredPlaces.filter { it.name.lowercase() !in configuredNames }
     }
 
-    /** Resolve current place and passively record the observation for future discovery. */
-    fun resolveAndObserve(configuredPlaces: List<KnownPlace>, nowMs: Long = System.currentTimeMillis()): String? {
+    /**
+     * Resolve current place and passively record the observation.
+     * Set [enrichViaOsm] to true only on background/non-latency-critical paths so voice commands
+     * never block on external Nominatim HTTP calls.
+     */
+    fun resolveAndObserve(
+        configuredPlaces: List<KnownPlace>,
+        nowMs: Long = System.currentTimeMillis(),
+        enrichViaOsm: Boolean = false,
+    ): String? {
         val merged = allPlaces(configuredPlaces)
         val signals = placeResolver.captureSignals()
         val resolved = PlaceResolver.resolveFromSignals(merged, signals.wifiSsid, signals.latitude, signals.longitude)
+
+        var unnamedToLookup: KnownPlace? = null
         synchronized(lock) {
             val prev = engine.snapshot()
             val snap = engine.recordVisit(
@@ -200,7 +231,29 @@ class PlaceObserver @Inject constructor(
                 nowMs = nowMs,
             )
             if (snap !== prev) save(snap)
+            if (enrichViaOsm) {
+                unnamedToLookup = snap.discoveredPlaces.firstOrNull { p ->
+                    p.id.startsWith("auto-place-") &&
+                        p.name.startsWith("Luogo abituale") &&
+                        p.latitude != null && p.longitude != null &&
+                        p.id !in lookupAttemptedIds
+                }
+            }
         }
+
+        val candidate = unnamedToLookup
+        if (candidate != null) {
+            val osmName = osmNamer.lookupName(candidate.latitude!!, candidate.longitude!!)
+            if (!osmName.isNullOrBlank()) {
+                synchronized(lock) {
+                    lookupAttemptedIds += candidate.id
+                    val prev = engine.snapshot()
+                    val renamed = engine.renameDiscoveredPlace(candidate.id, osmName)
+                    if (renamed !== prev) save(renamed)
+                }
+            }
+        }
+
         return resolved
     }
 

@@ -11,6 +11,7 @@ import it.manentlabs.app.voice.agent.DailyContextStore
 import it.manentlabs.app.voice.agent.McpServerConfig
 import it.manentlabs.app.voice.agent.PhoneTools
 import it.manentlabs.app.voice.genius.GeniusProfileStore
+import it.manentlabs.app.voice.genius.PlaceArrivalNotifier
 import it.manentlabs.app.voice.genius.PlaceObserver
 import it.manentlabs.app.voice.hermes.HermesClient
 import it.manentlabs.app.voice.homeassistant.HomeAssistantClient
@@ -48,6 +49,7 @@ class CommandDispatcher @Inject constructor(
     private val dailyContext: DailyContextStore,
     private val placeObserver: PlaceObserver,
     private val geniusProfile: GeniusProfileStore,
+    private val arrivalNotifier: PlaceArrivalNotifier,
     private val transcriber: CommandTranscriber,
     private val phone: PhoneActions,
     private val permissions: PhonePermissions,
@@ -55,6 +57,30 @@ class CommandDispatcher @Inject constructor(
     private val spokenAnswers: SpokenAnswerSettings,
     private val speaker: AnswerSpeaker,
 ) {
+    /**
+     * Passive proactive check: call when the wearer moves or reconnects to check whether
+     * arriving at a known place (e.g. Coop/Lidl) has pending items worth whispering in the earpiece.
+     */
+    suspend fun checkProactiveArrival() {
+        val config = settings.state.value
+        if (!config.enabled || config.mcpServers.isEmpty()) return
+        val reminder = try {
+            withContext(Dispatchers.IO) {
+                val place = placeObserver.resolveAndObserve(config.knownPlaces, enrichViaOsm = true)
+                val servers = config.mcpServers.map { McpServerConfig(it, settings.resolveMcpToken(it)) }
+                arrivalNotifier.checkArrivalReminder(place, servers)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (!reminder.isNullOrBlank()) {
+            Log.i(TAG, "Proactive arrival reminder delivered")
+            speaker.speak(reminder)
+        }
+    }
+
     suspend fun dispatch(route: Route, pcm: ShortArray) {
         val outcome = try {
             withContext(Dispatchers.IO) { carryOut(route, pcm) }

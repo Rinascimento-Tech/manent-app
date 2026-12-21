@@ -87,4 +87,40 @@ class GeniusTest {
         val atOffice = CapabilityRouter.selectServers(listOf(ha, spesa), currentPlace = "Ufficio", userText = "Spegni la luce in salotto")
         assertEquals(listOf("ha-mcp"), atOffice.map { it.server.id })
     }
+
+    @Test
+    fun osmPlaceNamerExtractsPoiNameAndFallsBackToAddress() {
+        val withName = """{"name": "Lidl", "address": {"supermarket": "Lidl", "road": "Via Test"}}"""
+        assertEquals("Lidl", OsmPlaceNamer.parseNominatimPlaceName(withName))
+
+        val withAddressOnly = """{"name": "", "address": {"shop": "Coop Firenze", "road": "Via Roma"}}"""
+        assertEquals("Coop Firenze", OsmPlaceNamer.parseNominatimPlaceName(withAddressOnly))
+
+        assertEquals(null, OsmPlaceNamer.parseNominatimPlaceName("not json"))
+    }
+
+    @Test
+    fun arrivalGateFiresOncePerTransitionWithCooldownAndPendingCheck() {
+        val gate = ArrivalGate(cooldownMs = 2L * 60L * 60L * 1000L)
+        val t0 = 1_700_000_000_000L
+
+        assertTrue(gate.checkTransition("Lidl", t0))
+        gate.markNotified("Lidl", t0)
+        // Staying at Lidl -> does not repeat
+        assertFalse(gate.checkTransition("Lidl", t0 + 60_000L))
+        // Leaving and coming back within 2 hours -> blocked by cooldown
+        assertFalse(gate.checkTransition(null, t0 + 120_000L))
+        assertFalse(gate.checkTransition("Lidl", t0 + 180_000L))
+        // Entering Coop (different place) -> fires immediately
+        assertTrue(gate.checkTransition("Coop", t0 + 240_000L))
+        gate.markNotified("Coop", t0 + 240_000L)
+        // Back to Lidl after 3 hours -> fires again
+        assertTrue(gate.checkTransition("Lidl", t0 + 3L * 60L * 60L * 1000L))
+
+        val withItems = """{"remaining_here":[{"display_name":"Banane"}],"voice_response":"Qui da Lidl devi prendere: Banane."}"""
+        assertEquals("Qui da Lidl devi prendere: Banane.", PlaceArrivalNotifier.extractPendingStoreReminder(withItems))
+
+        val emptyItems = """{"remaining_here":[],"voice_response":"Qui da Lidl hai finito."}"""
+        assertEquals(null, PlaceArrivalNotifier.extractPendingStoreReminder(emptyItems))
+    }
 }
