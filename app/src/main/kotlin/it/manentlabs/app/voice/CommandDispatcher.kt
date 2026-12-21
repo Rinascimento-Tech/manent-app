@@ -10,7 +10,9 @@ import it.manentlabs.app.voice.agent.AgentClient
 import it.manentlabs.app.voice.agent.DailyContextStore
 import it.manentlabs.app.voice.agent.McpServerConfig
 import it.manentlabs.app.voice.agent.PhoneTools
+import it.manentlabs.app.voice.agent.PlaceResolver
 import it.manentlabs.app.voice.genius.GeniusProfileStore
+import it.manentlabs.app.voice.genius.GeniusSyncClient
 import it.manentlabs.app.voice.genius.PlaceArrivalNotifier
 import it.manentlabs.app.voice.genius.PlaceObserver
 import it.manentlabs.app.voice.hermes.HermesClient
@@ -26,7 +28,11 @@ import it.manentlabs.app.voice.webhook.WebhookSender
 import it.manentlabs.app.wearable.Wearable
 import it.manentlabs.app.wearable.WearableSignal
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.util.Locale
@@ -48,8 +54,10 @@ class CommandDispatcher @Inject constructor(
     private val phoneTools: PhoneTools,
     private val dailyContext: DailyContextStore,
     private val placeObserver: PlaceObserver,
+    private val placeResolver: PlaceResolver,
     private val geniusProfile: GeniusProfileStore,
     private val arrivalNotifier: PlaceArrivalNotifier,
+    private val geniusSync: GeniusSyncClient,
     private val transcriber: CommandTranscriber,
     private val phone: PhoneActions,
     private val permissions: PhonePermissions,
@@ -57,6 +65,12 @@ class CommandDispatcher @Inject constructor(
     private val spokenAnswers: SpokenAnswerSettings,
     private val speaker: AnswerSpeaker,
 ) {
+    private val syncScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, err ->
+            Log.w(TAG, "Background Genius sync failed: ${err::class.java.simpleName}")
+        },
+    )
+
     /**
      * Passive proactive check: call when the wearer moves or reconnects to check whether
      * arriving at a known place (e.g. Coop/Lidl) has pending items worth whispering in the earpiece.
@@ -144,8 +158,13 @@ class CommandDispatcher @Inject constructor(
                 text == null -> CommandOutcome.NotUnderstood("nothing transcribed")
                 else -> {
                     val currentPlace = placeObserver.resolveAndObserve(config.knownPlaces)
-                    val (recentTurns, earlierDayNotes) = dailyContext.snapshotContext()
-                    val profileHints = geniusProfile.promptHints()
+                    val (recentTurns, localEarlier) = dailyContext.snapshotContext()
+                    val localHints = geniusProfile.promptHints()
+                    // Zero-latency read from cached remote snapshot; refreshed asynchronously after the turn.
+                    val remote = if (config.geniusUrl.isNotBlank()) geniusSync.cachedContext() else null
+                    val effectivePlace = currentPlace ?: remote?.currentPlace
+                    val mergedHints = (localHints + remote?.profileHints.orEmpty() + remote?.omnesisMemories.orEmpty()).distinct()
+                    val mergedEarlier = (localEarlier + remote?.earlierDayNotes.orEmpty()).distinct().takeLast(6)
                     val servers = config.mcpServers.map { McpServerConfig(it, settings.resolveMcpToken(it)) }
                     val outcome = agent.run(
                         address = config.agentUrl,
@@ -157,14 +176,34 @@ class CommandDispatcher @Inject constructor(
                         phoneTools = phoneTools,
                         mcpServers = servers,
                         fastMode = config.agentFastMode,
-                        currentPlace = currentPlace,
+                        currentPlace = effectivePlace,
                         recentTurns = recentTurns,
-                        earlierDayNotes = earlierDayNotes,
-                        profileHints = profileHints,
+                        earlierDayNotes = mergedEarlier,
+                        profileHints = mergedHints,
                     )
-                    geniusProfile.observe(text, currentPlace)
+                    geniusProfile.observe(text, effectivePlace)
                     if (outcome is CommandOutcome.Done) {
-                        dailyContext.record(text, outcome.speech, currentPlace)
+                        dailyContext.record(text, outcome.speech, effectivePlace)
+                        val geniusUrl = config.geniusUrl
+                        val speech = outcome.speech
+                        if (geniusUrl.isNotBlank()) {
+                            val signals = placeResolver.captureSignals()
+                            syncScope.launch {
+                                if (!speech.isNullOrBlank()) {
+                                    geniusSync.pushVoiceTurn(
+                                        baseUrl = geniusUrl,
+                                        deviceId = "manent-android",
+                                        userText = text,
+                                        assistantText = speech,
+                                        place = effectivePlace,
+                                        wifiSsid = signals.wifiSsid,
+                                        latitude = signals.latitude,
+                                        longitude = signals.longitude,
+                                    )
+                                }
+                                geniusSync.refreshContext(geniusUrl, currentPlace = effectivePlace)
+                            }
+                        }
                     }
                     outcome
                 }

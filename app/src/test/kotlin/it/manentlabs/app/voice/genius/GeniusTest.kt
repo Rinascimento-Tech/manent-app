@@ -123,4 +123,23 @@ class GeniusTest {
         val emptyItems = """{"remaining_here":[],"voice_response":"Qui da Lidl hai finito."}"""
         assertEquals(null, PlaceArrivalNotifier.extractPendingStoreReminder(emptyItems))
     }
+
+    @Test
+    fun geniusSyncClientParsesRemoteContextSnapshot() {
+        val raw = """
+            {
+              "current_place": "Coop",
+              "known_places": [{"id": "coop", "name": "Coop", "latitude": 43.8, "longitude": 11.2, "radius_meters": 180.0}],
+              "profile_hints": ["Active habits: shopping"],
+              "earlier_day_notes": ["[10:00 @ Casa] User: spesa -> Assistant: ok"],
+              "omnesis_memories": ["Likes organic milk"]
+            }
+        """.trimIndent()
+        val parsed = GeniusSyncClient.parseContextResponse(raw)
+        assertEquals("Coop", parsed?.currentPlace)
+        assertEquals(1, parsed?.knownPlaces?.size)
+        assertEquals(listOf("Active habits: shopping"), parsed?.profileHints)
+        assertEquals(listOf("Likes organic milk"), parsed?.omnesisMemories)
+        assertEquals(null, GeniusSyncClient.parseContextResponse("invalid"))
+    }
 }

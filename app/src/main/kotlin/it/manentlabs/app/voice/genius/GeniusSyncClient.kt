@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+
+package it.manentlabs.app.voice.genius
+
+import it.manentlabs.app.voice.VoiceHttp
+import it.manentlabs.app.voice.agent.KnownPlace
+import it.manentlabs.app.voice.webhook.WebhookUrl
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.time.ZonedDateTime
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** Compact context snapshot pulled from a standalone Genius Personal OS server. */
+data class RemoteGeniusContext(
+    val currentPlace: String? = null,
+    val knownPlaces: List<KnownPlace> = emptyList(),
+    val profileHints: List<String> = emptyList(),
+    val earlierDayNotes: List<String> = emptyList(),
+    val omnesisMemories: List<String> = emptyList(),
+)
+
+/**
+ * Lightweight edge-to-core sync client for a standalone Genius service (`POST /genius/events` and `GET /genius/context`).
+ * Short timeouts (3s) so edge voice commands never stall when Genius is unreachable or offline.
+ */
+@Singleton
+class GeniusSyncClient @Inject constructor(@VoiceHttp http: OkHttpClient) {
+    private val client = http.newBuilder()
+        .callTimeout(TIMEOUT_S, TimeUnit.SECONDS)
+        .readTimeout(TIMEOUT_S, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile
+    private var cached: RemoteGeniusContext? = null
+
+    /** Zero-latency read of the last synced context snapshot (never blocks voice dispatch). */
+    fun cachedContext(): RemoteGeniusContext? = cached
+
+    /** Push one completed voice turn + optional passive place signal to Genius (best-effort, idempotent). */
+    fun pushVoiceTurn(
+        baseUrl: String,
+        deviceId: String,
+        userText: String,
+        assistantText: String,
+        place: String?,
+        wifiSsid: String? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val url = endpoint(baseUrl, "/genius/events") ?: return false
+        val tzOffsetMin = ZonedDateTime.now().offset.totalSeconds / 60
+        val events = buildJsonArray {
+            addJsonObject {
+                put("event_id", "turn-${UUID.randomUUID().toString().take(12)}")
+                put("kind", "voice_turn")
+                put("device_id", deviceId)
+                put("device_kind", "mobile")
+                put("timestamp_ms", nowMs)
+                if (!place.isNullOrBlank()) put("place", place)
+                put(
+                    "payload",
+                    buildJsonObject {
+                        put("user_text", userText)
+                        put("assistant_text", assistantText)
+                    },
+                )
+            }
+            if (!wifiSsid.isNullOrBlank() || (latitude != null && longitude != null)) {
+                addJsonObject {
+                    put("event_id", "visit-${UUID.randomUUID().toString().take(12)}")
+                    put("kind", "place_visit")
+                    put("device_id", deviceId)
+                    put("device_kind", "mobile")
+                    put("timestamp_ms", nowMs)
+                    if (!place.isNullOrBlank()) put("place", place)
+                    put(
+                        "payload",
+                        buildJsonObject {
+                            if (!wifiSsid.isNullOrBlank()) put("wifi_ssid", wifiSsid)
+                            if (latitude != null) put("latitude", latitude)
+                            if (longitude != null) put("longitude", longitude)
+                        },
+                    )
+                }
+            }
+        }
+        val body = buildJsonObject {
+            put("tz_offset_minutes", tzOffsetMin)
+            put("events", events)
+        }.toString()
+
+        val req = Request.Builder()
+            .url(url)
+            .post(body.toRequestBody(JSON_MEDIA))
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Pull compact context bundle from Genius in background and update [cachedContext].
+     * Never sends raw voice transcripts in GET query strings to avoid plaintext access logs.
+     */
+    fun refreshContext(
+        baseUrl: String,
+        currentPlace: String? = null,
+    ): RemoteGeniusContext? {
+        val base = endpoint(baseUrl, "/genius/context") ?: return null
+        val tzOffsetMin = ZonedDateTime.now().offset.totalSeconds / 60
+        val urlBuilder = base.newBuilder()
+            .addQueryParameter("tz_offset_minutes", tzOffsetMin.toString())
+        if (!currentPlace.isNullOrBlank()) urlBuilder.addQueryParameter("place", currentPlace)
+
+        val req = Request.Builder().url(urlBuilder.build()).get().build()
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                parseContextResponse(resp.body?.string())?.also { cached = it }
+            }
+        }.getOrNull()
+    }
+
+    companion object {
+        private const val TIMEOUT_S = 3L
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val json = Json { ignoreUnknownKeys = true }
+
+        fun endpoint(baseUrl: String, path: String): HttpUrl? {
+            val trimmed = baseUrl.trim().trimEnd('/')
+            if (!WebhookUrl.isValid(trimmed)) return null
+            return "$trimmed$path".toHttpUrlOrNull()
+        }
+
+        fun parseContextResponse(raw: String?): RemoteGeniusContext? {
+            if (raw.isNullOrBlank()) return null
+            val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+
+            fun strList(key: String): List<String> =
+                (obj[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }.orEmpty()
+
+            val places = (obj["known_places"] as? JsonArray)?.mapNotNull { el ->
+                val p = el as? JsonObject ?: return@mapNotNull null
+                val id = (p["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                val name = (p["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                KnownPlace(
+                    id = id,
+                    name = name,
+                    wifiSsid = (p["wifi_ssid"] as? JsonPrimitive)?.contentOrNull,
+                    latitude = (p["latitude"] as? JsonPrimitive)?.doubleOrNull,
+                    longitude = (p["longitude"] as? JsonPrimitive)?.doubleOrNull,
+                    radiusMeters = (p["radius_meters"] as? JsonPrimitive)?.doubleOrNull ?: 150.0,
+                )
+            }.orEmpty()
+
+            return RemoteGeniusContext(
+                currentPlace = (obj["current_place"] as? JsonPrimitive)?.contentOrNull,
+                knownPlaces = places,
+                profileHints = strList("profile_hints"),
+                earlierDayNotes = strList("earlier_day_notes"),
+                omnesisMemories = strList("omnesis_memories"),
+            )
+        }
+    }
+}
