@@ -123,6 +123,15 @@ fun VoiceCommandsScreen(onBack: () -> Unit, viewModel: VoiceCommandsViewModel = 
         if (c == null) return@ManentPage
 
         var number = 0
+        val geniusMode = c.config.geniusPrimary && c.config.geniusUrl.isNotBlank()
+        if (geniusMode) {
+            if (c.missing.isNotEmpty()) {
+                ModelsSection(++number, c.missing, downloading, viewModel::downloadModels) { viewModel.importModel(context.contentResolver, it) }
+            }
+            SpokenAnswersSection(++number)
+            return@ManentPage
+        }
+
         val openOverlay = { PhonePermissions.openOverlaySettings(context) }
         Section(++number, stringResource(R.string.voice_section_wake_words), stringResource(R.string.voice_words_title)) {
             Column {
@@ -154,14 +163,13 @@ fun VoiceCommandsScreen(onBack: () -> Unit, viewModel: VoiceCommandsViewModel = 
 
         ModelsSection(++number, c.missing, downloading, viewModel::downloadModels) { viewModel.importModel(context.contentResolver, it) }
 
-        val geniusMode = c.config.geniusPrimary && c.config.geniusUrl.isNotBlank()
-        if (!geniusMode && c.config.routes.any { it.destination == Destination.HomeAssistant }) {
+        if (c.config.routes.any { it.destination == Destination.HomeAssistant }) {
             HomeAssistantSection(++number, c.config, test, viewModel::saveHomeAssistant, viewModel::setPipeline)
         }
-        if (!geniusMode && c.config.routes.any { it.destination == Destination.Hermes }) {
+        if (c.config.routes.any { it.destination == Destination.Hermes }) {
             HermesSection(++number, c.config, hermesTest, viewModel::saveHermes)
         }
-        if (!geniusMode && c.config.routes.any { it.destination == Destination.Agent }) {
+        if (c.config.routes.any { it.destination == Destination.Agent }) {
             AgentSection(
                 number = ++number,
                 config = c.config,
