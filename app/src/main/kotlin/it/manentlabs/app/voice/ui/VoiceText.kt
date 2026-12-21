@@ -6,6 +6,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import it.manentlabs.app.R
 import it.manentlabs.app.gateway.TranscriberBlock
+import it.manentlabs.app.voice.agent.AgentCheck
+import it.manentlabs.app.voice.agent.McpCheck
 import it.manentlabs.app.voice.hermes.HermesCheck
 import it.manentlabs.app.voice.homeassistant.ConnectionCheck
 import it.manentlabs.app.voice.phone.PhoneActionKind
@@ -35,6 +37,7 @@ internal object VoiceText {
         DestinationChoice.WEBHOOK -> stringResource(R.string.voice_destination_webhook)
         DestinationChoice.PHONE -> stringResource(R.string.voice_destination_phone)
         DestinationChoice.HERMES -> stringResource(R.string.voice_hermes)
+        DestinationChoice.AGENT -> stringResource(R.string.voice_destination_agent)
     }
 
     @Composable
@@ -46,6 +49,7 @@ internal object VoiceText {
             RouteProblem.HOME_ASSISTANT -> R.string.voice_problem_home_assistant
             RouteProblem.WEBHOOK -> R.string.voice_problem_webhook
             RouteProblem.HERMES -> R.string.voice_problem_hermes
+            RouteProblem.AGENT -> R.string.voice_problem_agent
         },
     )
 
@@ -94,6 +98,25 @@ internal object VoiceText {
     }
 
     @Composable
+    fun agentCheck(check: AgentCheck): String = when (check) {
+        is AgentCheck.Ok -> check.models.firstOrNull()?.let { stringResource(R.string.voice_agent_check_ok_model, it) }
+            ?: stringResource(R.string.voice_agent_check_ok)
+        AgentCheck.BadKey -> stringResource(R.string.voice_agent_check_bad_key)
+        is AgentCheck.Unreachable -> stringResource(R.string.voice_agent_check_unreachable, check.reason)
+    }
+
+    @Composable
+    fun mcpCheck(check: McpCheck): String = when (check) {
+        is McpCheck.Ok -> if (!check.serverName.isNullOrBlank()) {
+            stringResource(R.string.voice_mcp_check_ok_named, check.serverName, check.toolCount)
+        } else {
+            stringResource(R.string.voice_mcp_check_ok, check.toolCount)
+        }
+        McpCheck.BadToken -> stringResource(R.string.voice_mcp_check_bad_token)
+        is McpCheck.Unreachable -> stringResource(R.string.voice_mcp_check_unreachable, check.reason)
+    }
+
+    @Composable
     fun block(block: TranscriberBlock): String = stringResource(
         when (block) {
             TranscriberBlock.NOT_PAIRED -> R.string.app_transcriber_not_paired
@@ -112,6 +135,9 @@ internal object VoiceText {
         VoiceError.HomeAssistantAddress -> stringResource(R.string.voice_error_home_assistant_address)
         VoiceError.WebhookAddress -> stringResource(R.string.voice_error_webhook_address)
         VoiceError.HermesAddress -> stringResource(R.string.voice_error_hermes_address)
+        VoiceError.AgentAddress -> stringResource(R.string.voice_error_agent_address)
+        VoiceError.McpAddress -> stringResource(R.string.voice_error_mcp_address)
+        VoiceError.WhisperAddress -> stringResource(R.string.voice_error_whisper_address)
     }
 
     @Composable

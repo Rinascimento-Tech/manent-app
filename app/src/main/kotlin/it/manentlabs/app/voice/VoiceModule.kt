@@ -8,6 +8,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import it.manentlabs.app.voice.agent.AgentClient
+import it.manentlabs.app.voice.agent.McpClient
 import it.manentlabs.app.voice.hermes.HermesClient
 import it.manentlabs.app.voice.homeassistant.HomeAssistantClient
 import it.manentlabs.app.voice.wakeword.ModelStore
@@ -51,4 +53,12 @@ object VoiceModule {
     @Provides
     @Singleton
     fun hermes(@VoiceHttp http: OkHttpClient): HermesClient = HermesClient(http)
+
+    @Provides
+    @Singleton
+    fun mcp(@VoiceHttp http: OkHttpClient): McpClient = McpClient(http)
+
+    @Provides
+    @Singleton
+    fun agent(@VoiceHttp http: OkHttpClient, mcp: McpClient): AgentClient = AgentClient(http, mcp)
 }

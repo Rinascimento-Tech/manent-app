@@ -20,6 +20,7 @@ object RouteCodec {
     private const val WEBHOOK = "webhook"
     private const val PHONE = "phone"
     private const val HERMES = "hermes"
+    private const val AGENT = "agent"
 
     @Serializable
     private data class StoredDestination(val type: String, val url: String? = null)
@@ -55,6 +56,7 @@ object RouteCodec {
                 WEBHOOK -> Destination.Webhook(stored.destination.url.orEmpty())
                 PHONE -> Destination.Phone
                 HERMES -> Destination.Hermes
+                AGENT -> Destination.Agent
                 else -> return@mapNotNull null
             }
             Route(stored.id, stored.wakeWord, destination)
@@ -69,6 +71,7 @@ object RouteCodec {
                 is Destination.Webhook -> StoredDestination(WEBHOOK, d.url)
                 Destination.Phone -> StoredDestination(PHONE)
                 Destination.Hermes -> StoredDestination(HERMES)
+                Destination.Agent -> StoredDestination(AGENT)
             }
             StoredRoute(route.id, route.wakeWord, destination)
         },

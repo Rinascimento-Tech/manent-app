@@ -25,6 +25,9 @@ enum class RouteProblem {
 
     /** It goes to Hermes Agent, which is not set up. */
     HERMES,
+
+    /** It goes to the MCP Agent, whose LLM endpoint is not set up. */
+    AGENT,
 }
 
 object RouteStatus {
@@ -35,6 +38,7 @@ object RouteStatus {
         installed: Boolean,
         homeAssistantReady: Boolean,
         hermesReady: Boolean,
+        agentReady: Boolean = false,
     ): RouteProblem? = when {
         word == null && route.wakeWord.startsWith(ImportedNames.ID_PREFIX) -> RouteProblem.IMPORT_MISSING
         word == null -> RouteProblem.WORD_GONE
@@ -42,6 +46,7 @@ object RouteStatus {
         route.destination == Destination.HomeAssistant && !homeAssistantReady -> RouteProblem.HOME_ASSISTANT
         route.destination is Destination.Webhook && !WebhookUrl.isValid(route.destination.url) -> RouteProblem.WEBHOOK
         route.destination == Destination.Hermes && !hermesReady -> RouteProblem.HERMES
+        route.destination == Destination.Agent && !agentReady -> RouteProblem.AGENT
         else -> null
     }
 

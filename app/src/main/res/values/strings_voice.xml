@@ -1,7 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="voice_title">Voice commands</string>
-    <string name="voice_intro">Say a wake word, then a command, and the destination you picked for that word carries it out. The phone listens to the pendant only for wake words, sends just the command that follows, and records nothing. Two short buzzes mean done; one long buzz means it did not work.</string>
+    <string name="voice_intro">Say a wake word, then a command, and the destination you picked for that word carries it out. The phone listens to the pendant or a connected headset only for wake words, sends just the command that follows, and records nothing.</string>
+
+    <!-- Input source -->
+    <string name="voice_input_label">Listen from</string>
+    <string name="voice_input_headset">Headset</string>
+    <string name="voice_headset_mic_needed">Allow microphone access so Manent can listen through your headset.</string>
+    <string name="voice_headset_connected">Headset connected and ready.</string>
+    <!-- %1$s: connected headset name, e.g. Pixel Buds Pro -->
+    <string name="voice_headset_connected_named">Connected: %1$s.</string>
+    <string name="voice_headset_waiting">Connect a Bluetooth, USB-C or wired headset to start listening.</string>
+    <string name="voice_headset_channel_name">Headset voice commands</string>
+    <string name="voice_headset_channel_description">Keeps wake-word listening active through a connected headset.</string>
+    <!-- %1$s: headset name -->
+    <string name="voice_headset_notification_listening">Listening on %1$s</string>
+    <string name="voice_headset_notification_waiting">Waiting for a headset</string>
 
     <!-- Section headings -->
     <string name="voice_section_wake_words">Wake words</string>
@@ -27,13 +41,16 @@
     <string name="voice_remove_wake_word">Remove this wake word</string>
     <string name="voice_destination_webhook">Webhook</string>
     <string name="voice_destination_phone">This phone</string>
+    <string name="voice_destination_agent">Agent &amp; MCP</string>
     <string name="voice_phone_hint">Timers, alarms, directions, music, calls and more: see Phone actions below.</string>
+    <string name="voice_agent_route_hint">An LLM picks between this phone\'s tools and your MCP servers, then reads the reply aloud.</string>
     <string name="voice_problem_word_gone">This wake word is no longer available; pick another one.</string>
     <string name="voice_problem_import_missing">The imported model is gone; import it again.</string>
     <string name="voice_problem_download">Its model still needs downloading.</string>
     <string name="voice_problem_home_assistant">Home Assistant is not set up yet.</string>
     <string name="voice_problem_webhook">Add the webhook address.</string>
     <string name="voice_problem_hermes">Hermes Agent is not set up yet.</string>
+    <string name="voice_problem_agent">Agent &amp; MCP is not set up yet.</string>
     <string name="voice_hermes_route_hint">The agent gets the command as text and its answer is read aloud.</string>
     <string name="voice_overlay_needed">To carry out phone actions, Manent needs permission to display over other apps. It never shows anything on top of them.</string>
     <string name="voice_allow">Allow</string>
@@ -131,6 +148,60 @@
     <string name="voice_hermes_check_bad_key">Hermes Agent did not accept the key.</string>
     <!-- %1$s: a short technical reason, e.g. unreachable -->
     <string name="voice_hermes_check_unreachable">Could not reach Hermes Agent (%1$s).</string>
+
+    <!-- Agent & MCP -->
+    <string name="voice_agent_label">Agent &amp; MCP</string>
+    <string name="voice_agent_title">LLM &amp; tools</string>
+    <string name="voice_agent_hint">Connect any OpenAI-compatible server (local llama-server, Ollama, OpenAI, OpenRouter). The model can run local phone actions and tools from your MCP servers.</string>
+    <string name="voice_agent_address">LLM server address</string>
+    <string name="voice_agent_placeholder" translatable="false">http://192.168.1.20:8080</string>
+    <string name="voice_agent_model">Model (optional)</string>
+    <string name="voice_agent_model_placeholder">Auto-detected from /v1/models if empty</string>
+    <string name="voice_agent_key">API key (optional)</string>
+    <string name="voice_agent_key_saved">API key saved; type a new one to replace it</string>
+    <string name="voice_agent_clear_key">Clear key</string>
+    <string name="voice_agent_key_placeholder">Leave blank for local servers</string>
+    <string name="voice_agent_check_ok">Connected to LLM server.</string>
+    <string name="voice_agent_check_ok_model">Connected (%1$s).</string>
+    <string name="voice_agent_check_bad_key">The server did not accept the API key.</string>
+    <string name="voice_agent_check_unreachable">Could not reach the LLM server (%1$s).</string>
+    <string name="voice_agent_phone_tools">Phone actions as tools</string>
+    <string name="voice_agent_phone_tools_hint">Let the agent set timers, alarms, navigate, play music, open apps, call, add calendar events and notes.</string>
+    <string name="voice_agent_fast_mode">Fast replies (disable thinking)</string>
+    <string name="voice_agent_fast_mode_hint">Skips hidden reasoning on local models like Qwen for much faster voice responses.</string>
+    <string name="voice_mcp_servers_title">MCP servers</string>
+    <string name="voice_mcp_servers_hint">Add Streamable HTTP MCP endpoints to give the agent access to external apps and services.</string>
+    <string name="voice_mcp_add">Add MCP server</string>
+    <string name="voice_mcp_name">Name</string>
+    <string name="voice_mcp_name_placeholder" translatable="false">Home Assistant</string>
+    <string name="voice_mcp_url">MCP endpoint URL</string>
+    <string name="voice_mcp_url_placeholder" translatable="false">https://example.com/mcp</string>
+    <string name="voice_mcp_token">Bearer token (optional)</string>
+    <string name="voice_mcp_token_badge">token saved</string>
+    <string name="voice_mcp_test">Test</string>
+    <string name="voice_mcp_testing">Testing…</string>
+    <string name="voice_mcp_remove">Remove MCP server</string>
+    <string name="voice_mcp_check_ok">Connected (%1$d tools).</string>
+    <string name="voice_mcp_check_ok_named">Connected to %1$s (%2$d tools).</string>
+    <string name="voice_mcp_check_bad_token">The MCP server rejected the token.</string>
+    <string name="voice_mcp_check_unreachable">Could not reach MCP server (%1$s).</string>
+    <string name="voice_cancel">Cancel</string>
+    <string name="voice_error_agent_address">Enter the LLM server address starting with http:// or https://</string>
+    <string name="voice_error_mcp_address">Enter the MCP server URL starting with http:// or https://</string>
+    <string name="voice_error_whisper_address">Enter the Whisper server address starting with http:// or https://</string>
+    <string name="voice_command_speed_label">End-of-command pause</string>
+    <string name="voice_command_speed_fast">Fast (0.5 s)</string>
+    <string name="voice_command_speed_balanced">Balanced (0.9 s)</string>
+    <string name="voice_command_speed_patient">Patient (1.4 s)</string>
+    <string name="voice_command_speed_hint">How long Manent waits after you stop speaking before sending the command.</string>
+    <string name="voice_transcription_engine_label">Transcription engine</string>
+    <string name="voice_transcription_engine_gateway">Gateway</string>
+    <string name="voice_transcription_engine_whisper">Whisper API</string>
+    <string name="voice_whisper_address">Whisper server address</string>
+    <string name="voice_whisper_placeholder" translatable="false">http://192.168.1.20:8000</string>
+    <string name="voice_whisper_model">Model (optional)</string>
+    <string name="voice_whisper_model_placeholder" translatable="false">whisper-1</string>
+    <string name="voice_whisper_not_ready">Add a Whisper server address to transcribe commands.</string>
 
     <!-- Switch and errors -->
     <string name="voice_listen">Listen for wake words</string>

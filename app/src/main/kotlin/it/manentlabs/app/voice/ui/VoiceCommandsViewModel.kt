@@ -10,6 +10,13 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import it.manentlabs.app.gateway.Gateway
 import it.manentlabs.app.gateway.TranscriberBlock
+import it.manentlabs.app.voice.VoiceCommands
+import it.manentlabs.app.voice.agent.AgentCheck
+import it.manentlabs.app.voice.agent.AgentClient
+import it.manentlabs.app.voice.agent.McpClient
+import it.manentlabs.app.voice.agent.McpServer
+import it.manentlabs.app.voice.headset.HeadsetAudio
+import it.manentlabs.app.voice.headset.HeadsetInfo
 import it.manentlabs.app.voice.hermes.HermesClient
 import it.manentlabs.app.voice.homeassistant.HomeAssistantAddress
 import it.manentlabs.app.voice.homeassistant.HomeAssistantClient
@@ -17,15 +24,19 @@ import it.manentlabs.app.voice.phone.AppPick
 import it.manentlabs.app.voice.phone.PhoneActionKind
 import it.manentlabs.app.voice.phone.PhoneApps
 import it.manentlabs.app.voice.phone.PhonePermissions
+import it.manentlabs.app.voice.routes.CommandSpeed
 import it.manentlabs.app.voice.routes.Destination
 import it.manentlabs.app.voice.routes.Route
 import it.manentlabs.app.voice.routes.RouteStatus
+import it.manentlabs.app.voice.routes.TranscriptionEngine
 import it.manentlabs.app.voice.routes.VoiceConfig
+import it.manentlabs.app.voice.routes.VoiceInput
 import it.manentlabs.app.voice.routes.VoiceSettings
 import it.manentlabs.app.voice.transcribe.CommandTranscriber
 import it.manentlabs.app.voice.transcribe.TranscriptionTiming
 import it.manentlabs.app.voice.wakeword.ModelStore
 import it.manentlabs.app.voice.webhook.WebhookUrl
+import it.manentlabs.app.wearable.Wearable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +64,11 @@ class VoiceCommandsViewModel @Inject constructor(
     private val apps: PhoneApps,
     private val homeAssistant: HomeAssistantClient,
     private val hermes: HermesClient,
+    private val agent: AgentClient,
+    private val mcp: McpClient,
+    private val headset: HeadsetAudio,
+    private val wearable: Wearable,
+    private val voiceCommands: VoiceCommands,
     gateway: Gateway,
     transcriber: CommandTranscriber,
 ) : ViewModel() {
@@ -62,15 +78,17 @@ class VoiceCommandsViewModel @Inject constructor(
     private data class Inputs(
         val config: VoiceConfig,
         val overlay: Boolean,
+        val headset: HeadsetInfo?,
         val block: TranscriberBlock?,
         val timing: TranscriptionTiming?,
     )
 
     val card: StateFlow<VoiceCard?> = combine(
         combine(settings.state, models.version, permissions.overlay, resumed) { config, _, overlay, _ -> config to overlay },
+        headset.connected,
         gateway.transcriberBlock,
         transcriber.lastTiming,
-    ) { (config, overlay), block, timing -> Inputs(config, overlay, block, timing) }
+    ) { (config, overlay), connectedHeadset, block, timing -> Inputs(config, overlay, connectedHeadset, block, timing) }
         .mapLatest(::build)
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_DELAY_MS), null)
@@ -84,17 +102,32 @@ class VoiceCommandsViewModel @Inject constructor(
     private val _hermesTest = MutableStateFlow<HermesTest>(HermesTest.Idle)
     val hermesTest: StateFlow<HermesTest> = _hermesTest.asStateFlow()
 
+    private val _agentTest = MutableStateFlow<AgentTest>(AgentTest.Idle)
+    val agentTest: StateFlow<AgentTest> = _agentTest.asStateFlow()
+
+    private val _mcpTests = MutableStateFlow<Map<String, McpTest>>(emptyMap())
+    val mcpTests: StateFlow<Map<String, McpTest>> = _mcpTests.asStateFlow()
+
     private val _error = MutableStateFlow<VoiceError?>(null)
     val error: StateFlow<VoiceError?> = _error.asStateFlow()
 
     fun onResume() {
         permissions.refresh()
+        headset.refresh()
+        voiceCommands.ensureServiceRunning()
         resumed.update { it + 1 }
     }
 
     fun setEnabled(enabled: Boolean) {
         if (enabled && card.value?.anyActive != true) return
         settings.setEnabled(enabled)
+        if (enabled) voiceCommands.ensureServiceRunning()
+    }
+
+    fun setInput(input: VoiceInput) {
+        settings.setInput(input)
+        headset.refresh()
+        if (input == VoiceInput.HEADSET) voiceCommands.ensureServiceRunning()
     }
 
     fun setWord(routeId: String, wordId: String) = editRoutes { routes ->
@@ -110,6 +143,7 @@ class VoiceCommandsViewModel @Inject constructor(
                     DestinationChoice.WEBHOOK -> Destination.Webhook("")
                     DestinationChoice.PHONE -> Destination.Phone
                     DestinationChoice.HERMES -> Destination.Hermes
+                    DestinationChoice.AGENT -> Destination.Agent
                 },
             )
         }
@@ -212,6 +246,114 @@ class VoiceCommandsViewModel @Inject constructor(
         }
     }
 
+    /** Saves the Agent LLM address, model, and optional key, then tests `/v1/models`. */
+    fun saveAgent(address: String, model: String, key: String): Boolean {
+        val nextUrl = AgentClient.endpoint(address, "models")
+        if (nextUrl == null) {
+            _error.value = VoiceError.AgentAddress
+            return false
+        }
+        _error.value = null
+        _agentTest.value = AgentTest.Running
+        val previousHost = AgentClient.endpoint(settings.state.value.agentUrl, "models")?.host
+        viewModelScope.launch {
+            val check = withContext(Dispatchers.IO) {
+                // Never forward an old API key to a different host unless the user typed one.
+                if (previousHost != null && !previousHost.equals(nextUrl.host, ignoreCase = true) && key.isBlank()) {
+                    settings.clearAgentKey()
+                }
+                settings.saveAgent(address, model, key.takeIf { it.isNotBlank() })
+                val res = agent.test(address.trim(), settings.agentKey())
+                if (res is AgentCheck.Ok && model.isBlank() && res.models.isNotEmpty()) {
+                    settings.saveAgent(address, res.models.first(), null)
+                }
+                res
+            }
+            _agentTest.value = AgentTest.Done(check)
+        }
+        return true
+    }
+
+    fun clearAgentKey() = settings.clearAgentKey()
+
+    fun setAgentPhoneTools(enabled: Boolean) = settings.setAgentPhoneTools(enabled)
+
+    fun setAgentFastMode(enabled: Boolean) = settings.setAgentFastMode(enabled)
+
+    fun setCommandSpeed(speed: CommandSpeed) = settings.setCommandSpeed(speed)
+
+    fun setTranscriptionEngine(engine: TranscriptionEngine) = settings.setTranscriptionEngine(engine)
+
+    fun saveWhisper(address: String, model: String, key: String): Boolean {
+        val nextUrl = AgentClient.endpoint(address, "audio/transcriptions")
+        if (nextUrl == null) {
+            _error.value = VoiceError.WhisperAddress
+            return false
+        }
+        _error.value = null
+        val previousOrigin = AgentClient.endpoint(settings.state.value.whisperUrl, "audio/transcriptions")
+        viewModelScope.launch(Dispatchers.IO) {
+            val sameOrigin = previousOrigin != null &&
+                previousOrigin.scheme == nextUrl.scheme &&
+                previousOrigin.host.equals(nextUrl.host, ignoreCase = true) &&
+                previousOrigin.port == nextUrl.port
+            if (previousOrigin != null && !sameOrigin && key.isBlank()) {
+                settings.clearWhisperKey()
+            }
+            settings.saveWhisper(address, model, key.takeIf { it.isNotBlank() })
+        }
+        return true
+    }
+
+    fun clearWhisperKey() = settings.clearWhisperKey()
+
+    fun addMcpServer(name: String, url: String, token: String): Boolean {
+        if (McpClient.validUrl(url) == null) {
+            _error.value = VoiceError.McpAddress
+            return false
+        }
+        _error.value = null
+        val server = McpServer(
+            id = McpServer.newId(),
+            name = name.trim().ifBlank { url.trim() },
+            url = url.trim(),
+            enabled = true,
+        )
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                settings.saveMcpServers(settings.state.value.mcpServers + server)
+                if (token.isNotBlank()) settings.saveMcpToken(server.id, token)
+            }
+            testMcpServer(server.id)
+        }
+        return true
+    }
+
+    fun toggleMcpServer(id: String, enabled: Boolean) {
+        val updated = settings.state.value.mcpServers.map { if (it.id == id) it.copy(enabled = enabled) else it }
+        settings.saveMcpServers(updated)
+    }
+
+    fun removeMcpServer(id: String) {
+        val updated = settings.state.value.mcpServers.filterNot { it.id == id }
+        settings.saveMcpServers(updated)
+        _mcpTests.update { it - id }
+    }
+
+    fun testMcpServer(id: String) {
+        val server = settings.state.value.mcpServers.firstOrNull { it.id == id } ?: return
+        if (_mcpTests.value[id] == McpTest.Running) return
+        _mcpTests.update { it + (id to McpTest.Running) }
+        viewModelScope.launch {
+            val check = withContext(Dispatchers.IO) {
+                mcp.test(server.url, settings.resolveMcpToken(server))
+            }
+            if (settings.state.value.mcpServers.any { it.id == id }) {
+                _mcpTests.update { it + (id to McpTest.Done(check)) }
+            }
+        }
+    }
+
     fun setPipeline(id: String?) = settings.setPipeline(id)
 
     fun setPhoneApp(kind: PhoneActionKind, packageName: String) = settings.setPhoneApp(kind, packageName)
@@ -221,6 +363,8 @@ class VoiceCommandsViewModel @Inject constructor(
         _error.value = null
         _test.value = HomeAssistantTest.Idle
         _hermesTest.value = HermesTest.Idle
+        _agentTest.value = AgentTest.Idle
+        _mcpTests.value = emptyMap()
         viewModelScope.launch(Dispatchers.IO) {
             settings.forget()
             models.forget()
@@ -243,11 +387,19 @@ class VoiceCommandsViewModel @Inject constructor(
                 route = route,
                 word = word,
                 choices = words.filter { it.id == route.wakeWord || it.id !in used },
-                problem = RouteStatus.problem(route, word, installed, config.homeAssistantReady, config.hermesReady),
+                problem = RouteStatus.problem(
+                    route,
+                    word,
+                    installed,
+                    config.homeAssistantReady,
+                    config.hermesReady,
+                    config.agentReady,
+                ),
                 secretSaved = route.id in config.webhookSecrets,
             )
         }
-        val toPhone = config.routes.any { it.destination == Destination.Phone }
+        val toPhone = config.routes.any { it.destination == Destination.Phone } ||
+            (config.routes.any { it.destination == Destination.Agent } && config.agentPhoneTools)
         val needsText = config.routes.any { it.destination != Destination.HomeAssistant }
         return VoiceCard(
             config = config,
@@ -257,15 +409,23 @@ class VoiceCommandsViewModel @Inject constructor(
             anyActive = rows.any { RouteStatus.isActive(it.problem, it.route, inputs.overlay) },
             overlayAllowed = inputs.overlay,
             callingAllowed = permissions.canReadContacts() && permissions.canCall(),
+            micAllowed = headset.hasMicPermission(),
+            wearableName = wearable.audio.name,
+            headsetName = inputs.headset?.name,
             phoneRows = if (toPhone) phoneRows(config) else null,
             transcription = when {
                 !needsText -> null
+                config.transcriptionEngine == TranscriptionEngine.WHISPER_API -> {
+                    if (inputs.timing != null) TranscriptionLine.Timing(inputs.timing) else TranscriptionLine.Ready
+                }
                 inputs.block != null -> TranscriptionLine.Unavailable(inputs.block)
                 inputs.timing != null -> TranscriptionLine.Timing(inputs.timing)
                 else -> TranscriptionLine.Ready
             },
             showForget = config.homeAssistantUrl.isNotBlank() || config.hasToken ||
                 config.hermesUrl.isNotBlank() || config.hasHermesKey ||
+                config.agentUrl.isNotBlank() || config.hasAgentKey || config.mcpServers.isNotEmpty() ||
+                config.whisperUrl.isNotBlank() || config.hasWhisperKey ||
                 rows.any { it.word != null && models.isInstalled(it.word) } || config.routes != Route.DEFAULTS,
         )
     }

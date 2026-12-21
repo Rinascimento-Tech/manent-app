@@ -26,6 +26,9 @@
     <string name="app_spoken_answers_questions_hint">“Quanti gradi ha la caldaia?”</string>
     <string name="app_spoken_answers_always_hint">Anche le conferme: “Ho acceso la luce”</string>
     <string name="app_spoken_answers_sample">La caldaia è a 52 gradi.</string>
+    <string name="app_spoken_answers_speed">Velocità di lettura</string>
+    <string name="app_spoken_answers_voice">Voce</string>
+    <string name="app_spoken_answers_voice_default">Predefinita di sistema</string>
 
     <!-- Omnesis connection -->
     <string name="app_omnesis_not_connected">Non collegato. Collega un gateway Omnesis per registrare le conversazioni e per i comandi vocali che vanno a un webhook o al telefono.</string>

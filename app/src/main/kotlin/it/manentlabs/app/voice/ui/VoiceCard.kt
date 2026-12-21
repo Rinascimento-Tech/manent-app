@@ -3,6 +3,8 @@
 package it.manentlabs.app.voice.ui
 
 import it.manentlabs.app.gateway.TranscriberBlock
+import it.manentlabs.app.voice.agent.AgentCheck
+import it.manentlabs.app.voice.agent.McpCheck
 import it.manentlabs.app.voice.hermes.HermesCheck
 import it.manentlabs.app.voice.homeassistant.ConnectionCheck
 import it.manentlabs.app.voice.phone.PhoneActionKind
@@ -43,6 +45,10 @@ data class VoiceCard(
     val anyActive: Boolean,
     val overlayAllowed: Boolean,
     val callingAllowed: Boolean,
+    val micAllowed: Boolean,
+    val wearableName: String,
+    /** Connected headset name (may be empty if unnamed), or null when no headset is connected. */
+    val headsetName: String?,
     /** Null when no route goes to the phone. */
     val phoneRows: List<PhoneRow>?,
     /** Null when no route needs a transcript. */
@@ -58,6 +64,9 @@ sealed interface VoiceError {
     data object HomeAssistantAddress : VoiceError
     data object WebhookAddress : VoiceError
     data object HermesAddress : VoiceError
+    data object AgentAddress : VoiceError
+    data object McpAddress : VoiceError
+    data object WhisperAddress : VoiceError
 }
 
 /** The Home Assistant test, while it runs and once it answered. */
@@ -74,5 +83,18 @@ sealed interface HermesTest {
     data class Done(val check: HermesCheck) : HermesTest
 }
 
+/** The MCP Agent LLM endpoint test. */
+sealed interface AgentTest {
+    data object Idle : AgentTest
+    data object Running : AgentTest
+    data class Done(val check: AgentCheck) : AgentTest
+}
+
+/** One MCP server connection test. */
+sealed interface McpTest {
+    data object Running : McpTest
+    data class Done(val check: McpCheck) : McpTest
+}
+
 /** The destinations a route can be switched to. */
-enum class DestinationChoice { HOME_ASSISTANT, WEBHOOK, PHONE, HERMES }
+enum class DestinationChoice { HOME_ASSISTANT, WEBHOOK, PHONE, HERMES, AGENT }

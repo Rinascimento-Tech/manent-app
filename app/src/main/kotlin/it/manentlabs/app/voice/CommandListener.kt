@@ -3,34 +3,39 @@
 package it.manentlabs.app.voice
 
 import android.util.Log
-import it.manentlabs.app.audio.AudioSink
-import it.manentlabs.app.audio.OpusDecoder
+import it.manentlabs.app.audio.PcmSink
+import it.manentlabs.app.audio.PcmStream
 import it.manentlabs.app.audio.VoiceDetector
-import it.manentlabs.app.audio.WearableAudio
+import it.manentlabs.app.voice.capture.CapturePolicy
 import it.manentlabs.app.voice.capture.CommandCapture
 import it.manentlabs.app.voice.wakeword.WakeWordEngine
 import java.io.Closeable
 import java.io.File
-import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
-/** What to listen for: each active route's word and its model, plus the shared front-end models. */
-data class ListenPlan(val words: List<Armed>, val melModel: File, val embeddingModel: File) {
+/** What to listen for: each active route's word and its model, plus the shared front-end models and timing. */
+data class ListenPlan(
+    val words: List<Armed>,
+    val melModel: File,
+    val embeddingModel: File,
+    val endSilenceMs: Long = CapturePolicy.END_SILENCE_MS,
+    val noSpeechMs: Long = CapturePolicy.NO_SPEECH_MS,
+) {
     data class Armed(val routeId: String, val wordId: String, val classifier: File)
 }
 
 /**
- * Listens to the wearable's own stream for the words in a [ListenPlan] and
- * hands each complete command over. Decoding, wake-word scoring and speech
- * detection all run on one worker thread; the models load on the first frame.
+ * Listens to a 16 kHz PCM stream (from the wearable or a headset) for the words
+ * in a [ListenPlan] and hands each complete command over. Wake-word scoring and
+ * speech detection all run on one worker thread; the models load on the first frame.
  *
  * A frame that fails is dropped and the listener starts over; a model that
  * will not load leaves it deaf, which is only logged.
  */
 class CommandListener(
-    private val stream: WearableAudio,
+    private val stream: PcmStream,
     private val plan: ListenPlan,
     private val newVoiceDetector: () -> VoiceDetector?,
     private val events: Events,
@@ -42,7 +47,7 @@ class CommandListener(
         /** A complete command for the route [routeId], as 16 kHz mono PCM. */
         fun onCommand(routeId: String, pcm: ShortArray)
 
-        /** The wearable's link dropped; this listener is done. */
+        /** The audio stream dropped; this listener is done. */
         fun onLinkLost()
     }
 
@@ -50,18 +55,16 @@ class CommandListener(
 
     // Worker-thread state below.
     private var running = false
-    private var decoder: OpusDecoder? = null
     private var capture: CommandCapture? = null
     private var deaf = false
     private val closeables = mutableListOf<Closeable>()
 
-    /** Starts streaming; false when the wearable cannot stream now. */
+    /** Starts streaming; false when the source cannot stream now. */
     fun start(): Boolean {
-        val opened = worker.submit(Callable { open() }).get()
-        if (!opened) return false
-        val started = stream.start(object : AudioSink {
-            override fun onFrame(opus: ByteArray, receivedAtMs: Long) {
-                offer { if (running) onFrame(opus) }
+        worker.execute { running = true }
+        val started = stream.start(object : PcmSink {
+            override fun onPcm(pcm: ShortArray) {
+                offer { if (running) onFrame(pcm) }
             }
 
             override fun onLinkLost() {
@@ -78,7 +81,7 @@ class CommandListener(
     }
 
     /**
-     * Hands [task] to the worker; after [stop] a late frame from the radio is
+     * Hands [task] to the worker; after [stop] a late frame from the source is
      * dropped, not thrown. Whatever the task throws is logged, never left to
      * end the process.
      */
@@ -104,26 +107,11 @@ class CommandListener(
             closeables.forEach { runCatching { it.close() } }
             closeables.clear()
             capture = null
-            decoder = null
         }
         worker.shutdown()
     }
 
-    private fun open(): Boolean {
-        val d = try {
-            OpusDecoder()
-        } catch (e: Exception) {
-            Log.e(TAG, "No Opus decoder for voice commands", e)
-            return false
-        }
-        decoder = d
-        closeables += d
-        running = true
-        return true
-    }
-
-    private fun onFrame(opus: ByteArray) {
-        val pcm = decoder?.decode(opus) ?: return
+    private fun onFrame(pcm: ShortArray) {
         if (pcm.isEmpty()) return
         val listener = capture ?: load() ?: return
         val heard = try {
@@ -149,7 +137,7 @@ class CommandListener(
             closeables += engine
             val voice = newVoiceDetector() ?: throw IllegalStateException("No speech detector")
             closeables += voice
-            CommandCapture(engine, voice).also { capture = it }
+            CommandCapture(engine, voice, plan.endSilenceMs, plan.noSpeechMs).also { capture = it }
         } catch (e: Exception) {
             Log.e(TAG, "Voice-command models did not load", e)
             deaf = true

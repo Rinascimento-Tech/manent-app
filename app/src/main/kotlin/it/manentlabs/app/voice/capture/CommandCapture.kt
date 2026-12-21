@@ -35,7 +35,12 @@ object CapturePolicy {
  * All state is audio time, so the same audio always gives the same result.
  * Not thread-safe; a model failure propagates, and the caller then [reset]s.
  */
-class CommandCapture(private val wake: WakeWordScorer, private val voice: VoiceDetector) {
+class CommandCapture(
+    private val wake: WakeWordScorer,
+    private val voice: VoiceDetector,
+    private val endSilenceMs: Long = CapturePolicy.END_SILENCE_MS,
+    private val noSpeechMs: Long = CapturePolicy.NO_SPEECH_MS,
+) {
     sealed interface Event {
         /** Word [word] (its index in the scorer's output) was heard: the command follows. */
         data class Heard(val word: Int) : Event
@@ -158,8 +163,8 @@ class CommandCapture(private val wake: WakeWordScorer, private val voice: VoiceD
             }
             val silenceMs = PcmFormat.samplesToMs(silenceSamples)
             return when {
-                speech && silenceMs >= CapturePolicy.END_SILENCE_MS -> command()
-                !speech && silenceMs >= CapturePolicy.NO_SPEECH_MS -> Event.Dropped(word)
+                speech && silenceMs >= endSilenceMs -> command()
+                !speech && silenceMs >= noSpeechMs -> Event.Dropped(word)
                 else -> null
             }
         }

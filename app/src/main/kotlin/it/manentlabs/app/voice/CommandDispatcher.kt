@@ -6,6 +6,9 @@ import android.util.Log
 import it.manentlabs.app.speech.AnswerSpeaker
 import it.manentlabs.app.speech.SpokenAnswerSettings
 import it.manentlabs.app.speech.spokenReply
+import it.manentlabs.app.voice.agent.AgentClient
+import it.manentlabs.app.voice.agent.McpServerConfig
+import it.manentlabs.app.voice.agent.PhoneTools
 import it.manentlabs.app.voice.hermes.HermesClient
 import it.manentlabs.app.voice.homeassistant.HomeAssistantClient
 import it.manentlabs.app.voice.phone.PhoneActions
@@ -37,6 +40,8 @@ class CommandDispatcher @Inject constructor(
     private val homeAssistant: HomeAssistantClient,
     private val webhooks: WebhookSender,
     private val hermes: HermesClient,
+    private val agent: AgentClient,
+    private val phoneTools: PhoneTools,
     private val transcriber: CommandTranscriber,
     private val phone: PhoneActions,
     private val permissions: PhonePermissions,
@@ -97,6 +102,28 @@ class CommandDispatcher @Inject constructor(
                 address.isBlank() || key == null -> CommandOutcome.Failed("Hermes not set up")
                 text == null -> CommandOutcome.NotUnderstood("nothing transcribed")
                 else -> hermes.ask(address, key, text, Locale.getDefault().toLanguageTag())
+            }
+        }
+        Destination.Agent -> {
+            val config = settings.state.value
+            val text = if (!config.agentReady) null else transcriber.transcribe(pcm)
+            when {
+                !config.agentReady -> CommandOutcome.Failed("Agent not set up")
+                text == null -> CommandOutcome.NotUnderstood("nothing transcribed")
+                else -> {
+                    val servers = config.mcpServers.map { McpServerConfig(it, settings.resolveMcpToken(it)) }
+                    agent.run(
+                        address = config.agentUrl,
+                        apiKey = settings.agentKey(),
+                        configuredModel = config.agentModel,
+                        text = text,
+                        locale = Locale.getDefault().toLanguageTag(),
+                        includePhoneTools = config.agentPhoneTools,
+                        phoneTools = phoneTools,
+                        mcpServers = servers,
+                        fastMode = config.agentFastMode,
+                    )
+                }
             }
         }
     }

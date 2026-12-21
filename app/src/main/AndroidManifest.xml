@@ -6,8 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Conversation recording from the phone's microphone, kept going with the screen off. -->
+    <!-- Conversation recording and headset voice commands, kept going with the screen off. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Omi pendant: found through the companion-device chooser, so no location or scan permission. -->
@@ -103,6 +104,11 @@
             android:name=".recording.RecordingService"
             android:exported="false"
             android:foregroundServiceType="microphone|connectedDevice" />
+
+        <service
+            android:name=".voice.VoiceListenService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <service
             android:name=".wearable.omi.OmiPresenceService"

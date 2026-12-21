@@ -2,6 +2,10 @@
 
 package it.manentlabs.app.voice.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +27,7 @@ import it.manentlabs.app.ui.theme.SecondaryButton
 import it.manentlabs.app.ui.theme.Section
 import it.manentlabs.app.ui.theme.StatusLine
 import it.manentlabs.app.ui.theme.StatusTone
+import it.manentlabs.app.voice.routes.VoiceInput
 
 /** Voice commands on Home: whether they listen, which word goes where, and the way into their settings. */
 @Composable
@@ -34,6 +39,12 @@ fun VoiceSection(
 ) {
     val card by viewModel.card.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val headsetPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        viewModel.onResume()
+        if (grants[Manifest.permission.RECORD_AUDIO] == true) {
+            viewModel.setEnabled(true)
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
         viewModel.onResume()
@@ -51,6 +62,8 @@ fun VoiceSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     !c.anyActive -> StatusLine(stringResource(R.string.voice_status_needs_setup), StatusTone.Warning)
+                    c.config.enabled && c.config.input == VoiceInput.HEADSET && !c.micAllowed ->
+                        StatusLine(stringResource(R.string.voice_headset_mic_needed), StatusTone.Warning)
                     c.config.enabled -> StatusLine(stringResource(R.string.voice_status_listening), StatusTone.Live)
                     else -> StatusLine(stringResource(R.string.voice_status_off), StatusTone.Idle)
                 }
@@ -58,7 +71,18 @@ fun VoiceSection(
             }
             Column(Modifier.fillMaxWidth()) {
                 Hairline()
-                ListenToggle(c, viewModel::setEnabled)
+                ListenToggle(c) { on ->
+                    if (on && c.config.input == VoiceInput.HEADSET && !c.micAllowed) {
+                        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            arrayOf(Manifest.permission.RECORD_AUDIO)
+                        }
+                        headsetPermissions.launch(perms)
+                    } else {
+                        viewModel.setEnabled(on)
+                    }
+                }
                 Hairline()
             }
             for (row in c.rows) {

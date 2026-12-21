@@ -29,6 +29,9 @@
     <string name="app_spoken_answers_always_hint">Confirmations too: “Turned on the light”</string>
     <!-- A reply like Home Assistant's, spoken by the Try it button. -->
     <string name="app_spoken_answers_sample">The boiler is at 52 degrees.</string>
+    <string name="app_spoken_answers_speed">Reading speed</string>
+    <string name="app_spoken_answers_voice">Voice</string>
+    <string name="app_spoken_answers_voice_default">System default</string>
 
     <!-- Omnesis connection -->
     <string name="app_omnesis_not_connected">Not connected. Connect an Omnesis gateway to record conversations, and for voice commands that go to a webhook or the phone.</string>

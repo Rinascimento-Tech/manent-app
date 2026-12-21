@@ -17,6 +17,9 @@ sealed interface Destination {
 
     /** The transcript is sent to a Hermes Agent, whose reply is read aloud. */
     data object Hermes : Destination
+
+    /** The transcript is routed by an LLM with built-in phone tools and configured MCP servers. */
+    data object Agent : Destination
 }
 
 /** One wake word and where its commands go. A word belongs to one route at most. */
