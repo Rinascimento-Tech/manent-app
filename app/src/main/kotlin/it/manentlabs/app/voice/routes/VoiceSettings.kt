@@ -5,6 +5,8 @@ package it.manentlabs.app.voice.routes
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import it.manentlabs.app.security.SecretBox
+import it.manentlabs.app.voice.agent.KnownPlace
+import it.manentlabs.app.voice.agent.KnownPlaceCodec
 import it.manentlabs.app.voice.agent.McpClient
 import it.manentlabs.app.voice.agent.McpServer
 import it.manentlabs.app.voice.agent.McpServerCodec
@@ -71,6 +73,8 @@ data class VoiceConfig(
     val mcpServers: List<McpServer> = emptyList(),
     /** Ids of MCP servers with a bearer token saved. */
     val mcpTokens: Set<String> = emptySet(),
+    /** Known semantic places (e.g. Casa, Coop, Lidl) for context-aware MCP routing. */
+    val knownPlaces: List<KnownPlace> = emptyList(),
     val commandSpeed: CommandSpeed = CommandSpeed.BALANCED,
     val transcriptionEngine: TranscriptionEngine = TranscriptionEngine.GATEWAY,
     val whisperUrl: String = "",
@@ -210,6 +214,10 @@ class VoiceSettings @Inject constructor(@ApplicationContext context: Context) {
         }
     }
 
+    fun setKnownPlaces(places: List<KnownPlace>) = edit {
+        putString(KEY_KNOWN_PLACES, KnownPlaceCodec.encode(places))
+    }
+
     private fun read(): VoiceConfig {
         val token = prefs.getString(KEY_TOKEN, null)
         val hermesKey = prefs.getString(KEY_HERMES_KEY, null)
@@ -238,6 +246,7 @@ class VoiceSettings @Inject constructor(@ApplicationContext context: Context) {
             agentFastMode = prefs.getBoolean(KEY_AGENT_FAST_MODE, true),
             mcpServers = McpServerCodec.decode(prefs.getString(KEY_MCP_SERVERS, null)),
             mcpTokens = prefs.all.keys.filter { it.startsWith(MCP_TOKEN_PREFIX) }.map { it.removePrefix(MCP_TOKEN_PREFIX) }.toSet(),
+            knownPlaces = KnownPlaceCodec.decode(prefs.getString(KEY_KNOWN_PLACES, null)),
             commandSpeed = parseCommandSpeed(prefs.getString(KEY_COMMAND_SPEED, null)),
             transcriptionEngine = parseTranscriptionEngine(prefs.getString(KEY_TRANSCRIPTION_ENGINE, null)),
             whisperUrl = prefs.getString(KEY_WHISPER_URL, null).orEmpty(),
@@ -266,6 +275,7 @@ class VoiceSettings @Inject constructor(@ApplicationContext context: Context) {
         private const val KEY_AGENT_FAST_MODE = "agent_fast_mode"
         private const val KEY_MCP_SERVERS = "mcp_servers"
         private const val MCP_TOKEN_PREFIX = "mcp_token:"
+        private const val KEY_KNOWN_PLACES = "known_places"
         private const val KEY_COMMAND_SPEED = "command_speed"
         private const val KEY_TRANSCRIPTION_ENGINE = "transcription_engine"
         private const val KEY_WHISPER_URL = "whisper_url"

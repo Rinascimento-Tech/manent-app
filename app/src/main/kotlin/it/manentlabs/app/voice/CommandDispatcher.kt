@@ -7,8 +7,10 @@ import it.manentlabs.app.speech.AnswerSpeaker
 import it.manentlabs.app.speech.SpokenAnswerSettings
 import it.manentlabs.app.speech.spokenReply
 import it.manentlabs.app.voice.agent.AgentClient
+import it.manentlabs.app.voice.agent.DailyContextStore
 import it.manentlabs.app.voice.agent.McpServerConfig
 import it.manentlabs.app.voice.agent.PhoneTools
+import it.manentlabs.app.voice.agent.PlaceResolver
 import it.manentlabs.app.voice.hermes.HermesClient
 import it.manentlabs.app.voice.homeassistant.HomeAssistantClient
 import it.manentlabs.app.voice.phone.PhoneActions
@@ -42,6 +44,8 @@ class CommandDispatcher @Inject constructor(
     private val hermes: HermesClient,
     private val agent: AgentClient,
     private val phoneTools: PhoneTools,
+    private val dailyContext: DailyContextStore,
+    private val placeResolver: PlaceResolver,
     private val transcriber: CommandTranscriber,
     private val phone: PhoneActions,
     private val permissions: PhonePermissions,
@@ -111,8 +115,10 @@ class CommandDispatcher @Inject constructor(
                 !config.agentReady -> CommandOutcome.Failed("Agent not set up")
                 text == null -> CommandOutcome.NotUnderstood("nothing transcribed")
                 else -> {
+                    val currentPlace = placeResolver.resolve(config.knownPlaces)
+                    val (recentTurns, earlierDayNotes) = dailyContext.snapshotContext()
                     val servers = config.mcpServers.map { McpServerConfig(it, settings.resolveMcpToken(it)) }
-                    agent.run(
+                    val outcome = agent.run(
                         address = config.agentUrl,
                         apiKey = settings.agentKey(),
                         configuredModel = config.agentModel,
@@ -122,7 +128,14 @@ class CommandDispatcher @Inject constructor(
                         phoneTools = phoneTools,
                         mcpServers = servers,
                         fastMode = config.agentFastMode,
+                        currentPlace = currentPlace,
+                        recentTurns = recentTurns,
+                        earlierDayNotes = earlierDayNotes,
                     )
+                    if (outcome is CommandOutcome.Done) {
+                        dailyContext.record(text, outcome.speech, currentPlace)
+                    }
+                    outcome
                 }
             }
         }

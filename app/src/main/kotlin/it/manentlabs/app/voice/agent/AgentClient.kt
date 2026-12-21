@@ -98,6 +98,9 @@ class AgentClient(
         phoneTools: PhoneTools,
         mcpServers: List<McpServerConfig>,
         fastMode: Boolean = true,
+        currentPlace: String? = null,
+        recentTurns: List<ContextTurn> = emptyList(),
+        earlierDayNotes: List<String> = emptyList(),
     ): CommandOutcome {
         val url = endpoint(address, "chat/completions") ?: return CommandOutcome.Failed("bad agent address")
         val model = resolveModel(address, apiKey, configuredModel)
@@ -118,6 +121,7 @@ class AgentClient(
         try {
             for ((index, cfg) in mcpServers.withIndex()) {
                 if (!cfg.server.enabled || McpClient.validUrl(cfg.server.url) == null) continue
+                if (!cfg.server.matchesPlace(currentPlace)) continue
                 val session = mcp.initialize(cfg.server.url, cfg.token)
                 if (session == null) {
                     Log.w(TAG, "MCP server '${cfg.server.name}' unreachable; skipping")
@@ -136,13 +140,23 @@ class AgentClient(
             val messages = mutableListOf<JsonObject>(
                 buildJsonObject {
                     put("role", "system")
-                    put("content", systemInstructions(locale, now))
-                },
-                buildJsonObject {
-                    put("role", "user")
-                    put("content", text)
+                    put("content", systemInstructions(locale, now, currentPlace, earlierDayNotes))
                 },
             )
+            for (turn in recentTurns) {
+                messages += buildJsonObject {
+                    put("role", "user")
+                    put("content", turn.userText)
+                }
+                messages += buildJsonObject {
+                    put("role", "assistant")
+                    put("content", turn.assistantText)
+                }
+            }
+            messages += buildJsonObject {
+                put("role", "user")
+                put("content", text)
+            }
 
             var anyToolSucceeded = false
             var disableThinking = fastMode && !url.host.equals("api.openai.com", ignoreCase = true)
@@ -263,12 +277,31 @@ class AgentClient(
             return "$base/v1/$path".toHttpUrlOrNull()
         }
 
-        internal fun systemInstructions(locale: String, localDateTime: String): String =
-            "You are Manent's voice assistant. The user spoke a command that was transcribed to text " +
-                "(so it may contain small recognition errors). Current local date and time: $localDateTime. " +
-                "Use the available tools when the user asks for an action (phone actions or external MCP tools). " +
-                "After carrying out tools or answering directly, reply in one or two short spoken sentences in " +
-                "the user's language (locale $locale), with no markdown, lists, links or emoji."
+        internal fun systemInstructions(
+            locale: String,
+            localDateTime: String,
+            currentPlace: String? = null,
+            earlierDayNotes: List<String> = emptyList(),
+        ): String = buildString {
+            append(
+                "You are Manent's voice assistant. The user spoke a command that was transcribed to text " +
+                    "(so it may contain small recognition errors). Current local date and time: $localDateTime. ",
+            )
+            if (!currentPlace.isNullOrBlank()) {
+                append("Current place: $currentPlace. ")
+            }
+            if (earlierDayNotes.isNotEmpty()) {
+                append("Earlier today context: ")
+                append(earlierDayNotes.joinToString(" | "))
+                append(". ")
+            }
+            append(
+                "Use the available tools immediately without asking for confirmation whenever the user's request " +
+                    "matches a non-destructive action (phone actions or external MCP tools). " +
+                    "After carrying out tools or answering directly, reply in one or two short spoken sentences in " +
+                    "the user's language (locale $locale), with no markdown, lists, links or emoji.",
+            )
+        }
 
         internal fun buildChatRequest(
             model: String,
