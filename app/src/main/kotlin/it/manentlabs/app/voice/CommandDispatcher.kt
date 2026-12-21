@@ -10,7 +10,8 @@ import it.manentlabs.app.voice.agent.AgentClient
 import it.manentlabs.app.voice.agent.DailyContextStore
 import it.manentlabs.app.voice.agent.McpServerConfig
 import it.manentlabs.app.voice.agent.PhoneTools
-import it.manentlabs.app.voice.agent.PlaceResolver
+import it.manentlabs.app.voice.genius.GeniusProfileStore
+import it.manentlabs.app.voice.genius.PlaceObserver
 import it.manentlabs.app.voice.hermes.HermesClient
 import it.manentlabs.app.voice.homeassistant.HomeAssistantClient
 import it.manentlabs.app.voice.phone.PhoneActions
@@ -45,7 +46,8 @@ class CommandDispatcher @Inject constructor(
     private val agent: AgentClient,
     private val phoneTools: PhoneTools,
     private val dailyContext: DailyContextStore,
-    private val placeResolver: PlaceResolver,
+    private val placeObserver: PlaceObserver,
+    private val geniusProfile: GeniusProfileStore,
     private val transcriber: CommandTranscriber,
     private val phone: PhoneActions,
     private val permissions: PhonePermissions,
@@ -115,8 +117,9 @@ class CommandDispatcher @Inject constructor(
                 !config.agentReady -> CommandOutcome.Failed("Agent not set up")
                 text == null -> CommandOutcome.NotUnderstood("nothing transcribed")
                 else -> {
-                    val currentPlace = placeResolver.resolve(config.knownPlaces)
+                    val currentPlace = placeObserver.resolveAndObserve(config.knownPlaces)
                     val (recentTurns, earlierDayNotes) = dailyContext.snapshotContext()
+                    val profileHints = geniusProfile.promptHints()
                     val servers = config.mcpServers.map { McpServerConfig(it, settings.resolveMcpToken(it)) }
                     val outcome = agent.run(
                         address = config.agentUrl,
@@ -131,7 +134,9 @@ class CommandDispatcher @Inject constructor(
                         currentPlace = currentPlace,
                         recentTurns = recentTurns,
                         earlierDayNotes = earlierDayNotes,
+                        profileHints = profileHints,
                     )
+                    geniusProfile.observe(text, currentPlace)
                     if (outcome is CommandOutcome.Done) {
                         dailyContext.record(text, outcome.speech, currentPlace)
                     }

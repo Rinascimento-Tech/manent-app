@@ -4,6 +4,7 @@ package it.manentlabs.app.voice.agent
 
 import android.util.Log
 import it.manentlabs.app.voice.CommandOutcome
+import it.manentlabs.app.voice.genius.CapabilityRouter
 import it.manentlabs.app.voice.webhook.WebhookUrl
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -101,6 +102,7 @@ class AgentClient(
         currentPlace: String? = null,
         recentTurns: List<ContextTurn> = emptyList(),
         earlierDayNotes: List<String> = emptyList(),
+        profileHints: List<String> = emptyList(),
     ): CommandOutcome {
         val url = endpoint(address, "chat/completions") ?: return CommandOutcome.Failed("bad agent address")
         val model = resolveModel(address, apiKey, configuredModel)
@@ -119,9 +121,9 @@ class AgentClient(
         }
 
         try {
-            for ((index, cfg) in mcpServers.withIndex()) {
-                if (!cfg.server.enabled || McpClient.validUrl(cfg.server.url) == null) continue
-                if (!cfg.server.matchesPlace(currentPlace)) continue
+            val selectedServers = CapabilityRouter.selectServers(mcpServers, currentPlace, text)
+            for ((index, cfg) in selectedServers.withIndex()) {
+                if (McpClient.validUrl(cfg.server.url) == null) continue
                 val session = mcp.initialize(cfg.server.url, cfg.token)
                 if (session == null) {
                     Log.w(TAG, "MCP server '${cfg.server.name}' unreachable; skipping")
@@ -140,7 +142,7 @@ class AgentClient(
             val messages = mutableListOf<JsonObject>(
                 buildJsonObject {
                     put("role", "system")
-                    put("content", systemInstructions(locale, now, currentPlace, earlierDayNotes))
+                    put("content", systemInstructions(locale, now, currentPlace, earlierDayNotes, profileHints))
                 },
             )
             for (turn in recentTurns) {
@@ -282,6 +284,7 @@ class AgentClient(
             localDateTime: String,
             currentPlace: String? = null,
             earlierDayNotes: List<String> = emptyList(),
+            profileHints: List<String> = emptyList(),
         ): String = buildString {
             append(
                 "You are Manent's voice assistant. The user spoke a command that was transcribed to text " +
@@ -289,6 +292,11 @@ class AgentClient(
             )
             if (!currentPlace.isNullOrBlank()) {
                 append("Current place: $currentPlace. ")
+            }
+            if (profileHints.isNotEmpty()) {
+                append("User profile: ")
+                append(profileHints.joinToString("; "))
+                append(". ")
             }
             if (earlierDayNotes.isNotEmpty()) {
                 append("Earlier today context: ")

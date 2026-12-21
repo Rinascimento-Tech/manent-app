@@ -60,6 +60,13 @@ object KnownPlaceCodec {
     fun encode(places: List<KnownPlace>): String = json.encodeToString(serializer, places)
 }
 
+/** Passive Wi-Fi/GPS signals captured without waking GPS hardware. */
+data class PlaceSignals(
+    val wifiSsid: String?,
+    val latitude: Double?,
+    val longitude: Double?,
+)
+
 /**
  * Resolves the wearer's current semantic place from passive Wi-Fi SSID and last-known GPS location.
  * Never requests active GPS updates (zero extra battery drain) and degrades gracefully when
@@ -68,11 +75,16 @@ object KnownPlaceCodec {
 @Singleton
 class PlaceResolver @Inject constructor(@ApplicationContext private val context: Context) {
 
-    fun resolve(places: List<KnownPlace>): String? {
-        if (places.isEmpty()) return null
+    fun captureSignals(): PlaceSignals {
         val ssid = currentWifiSsid()
         val loc = lastKnownLocation()
-        return resolveFromSignals(places, ssid, loc?.latitude, loc?.longitude)
+        return PlaceSignals(ssid, loc?.latitude, loc?.longitude)
+    }
+
+    fun resolve(places: List<KnownPlace>): String? {
+        if (places.isEmpty()) return null
+        val signals = captureSignals()
+        return resolveFromSignals(places, signals.wifiSsid, signals.latitude, signals.longitude)
     }
 
     @SuppressLint("MissingPermission")
