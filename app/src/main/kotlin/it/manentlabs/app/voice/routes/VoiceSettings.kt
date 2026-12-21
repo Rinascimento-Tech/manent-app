@@ -77,6 +77,8 @@ data class VoiceConfig(
     val knownPlaces: List<KnownPlace> = emptyList(),
     /** Optional standalone Genius Personal OS server URL (e.g. http://host:8770). */
     val geniusUrl: String = "",
+    /** When true and [geniusUrl] is set, route voice commands directly through Genius (`POST /genius/turn`). */
+    val geniusPrimary: Boolean = false,
     val commandSpeed: CommandSpeed = CommandSpeed.BALANCED,
     val transcriptionEngine: TranscriptionEngine = TranscriptionEngine.GATEWAY,
     val whisperUrl: String = "",
@@ -86,7 +88,7 @@ data class VoiceConfig(
 ) {
     val homeAssistantReady: Boolean get() = homeAssistantUrl.isNotBlank() && tokenUsable
     val hermesReady: Boolean get() = hermesUrl.isNotBlank() && hermesKeyUsable
-    val agentReady: Boolean get() = agentUrl.isNotBlank() && (!hasAgentKey || agentKeyUsable)
+    val agentReady: Boolean get() = (geniusPrimary && geniusUrl.isNotBlank()) || (agentUrl.isNotBlank() && (!hasAgentKey || agentKeyUsable))
     val whisperReady: Boolean get() = whisperUrl.isNotBlank() && (!hasWhisperKey || whisperKeyUsable)
 }
 
@@ -222,6 +224,8 @@ class VoiceSettings @Inject constructor(@ApplicationContext context: Context) {
 
     fun setGeniusUrl(url: String) = edit { putString(KEY_GENIUS_URL, url.trim()) }
 
+    fun setGeniusPrimary(primary: Boolean) = edit { putBoolean(KEY_GENIUS_PRIMARY, primary) }
+
     private fun read(): VoiceConfig {
         val token = prefs.getString(KEY_TOKEN, null)
         val hermesKey = prefs.getString(KEY_HERMES_KEY, null)
@@ -252,6 +256,7 @@ class VoiceSettings @Inject constructor(@ApplicationContext context: Context) {
             mcpTokens = prefs.all.keys.filter { it.startsWith(MCP_TOKEN_PREFIX) }.map { it.removePrefix(MCP_TOKEN_PREFIX) }.toSet(),
             knownPlaces = KnownPlaceCodec.decode(prefs.getString(KEY_KNOWN_PLACES, null)),
             geniusUrl = prefs.getString(KEY_GENIUS_URL, null).orEmpty(),
+            geniusPrimary = prefs.getBoolean(KEY_GENIUS_PRIMARY, false),
             commandSpeed = parseCommandSpeed(prefs.getString(KEY_COMMAND_SPEED, null)),
             transcriptionEngine = parseTranscriptionEngine(prefs.getString(KEY_TRANSCRIPTION_ENGINE, null)),
             whisperUrl = prefs.getString(KEY_WHISPER_URL, null).orEmpty(),
@@ -282,6 +287,7 @@ class VoiceSettings @Inject constructor(@ApplicationContext context: Context) {
         private const val MCP_TOKEN_PREFIX = "mcp_token:"
         private const val KEY_KNOWN_PLACES = "known_places"
         private const val KEY_GENIUS_URL = "genius_url"
+        private const val KEY_GENIUS_PRIMARY = "genius_primary"
         private const val KEY_COMMAND_SPEED = "command_speed"
         private const val KEY_TRANSCRIPTION_ENGINE = "transcription_engine"
         private const val KEY_WHISPER_URL = "whisper_url"

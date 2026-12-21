@@ -141,5 +141,7 @@ class GeniusTest {
         assertEquals(listOf("Active habits: shopping"), parsed?.profileHints)
         assertEquals(listOf("Likes organic milk"), parsed?.omnesisMemories)
         assertEquals(null, GeniusSyncClient.parseContextResponse("invalid"))
+        assertEquals("Fatto!", GeniusSyncClient.parseTurnSpeech("""{"speech":"Fatto!","place":"Casa"}"""))
+        assertEquals(null, GeniusSyncClient.parseTurnSpeech("""{"speech":""}"""))
     }
 }

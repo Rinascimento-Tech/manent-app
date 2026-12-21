@@ -2,6 +2,7 @@
 
 package it.manentlabs.app.voice.genius
 
+import it.manentlabs.app.voice.CommandOutcome
 import it.manentlabs.app.voice.VoiceHttp
 import it.manentlabs.app.voice.agent.KnownPlace
 import it.manentlabs.app.voice.webhook.WebhookUrl
@@ -46,12 +47,62 @@ class GeniusSyncClient @Inject constructor(@VoiceHttp http: OkHttpClient) {
         .callTimeout(TIMEOUT_S, TimeUnit.SECONDS)
         .readTimeout(TIMEOUT_S, TimeUnit.SECONDS)
         .build()
+    private val turnClient = http.newBuilder()
+        .callTimeout(TURN_TIMEOUT_S, TimeUnit.SECONDS)
+        .readTimeout(TURN_TIMEOUT_S, TimeUnit.SECONDS)
+        .build()
 
     @Volatile
     private var cached: RemoteGeniusContext? = null
 
     /** Zero-latency read of the last synced context snapshot (never blocks voice dispatch). */
     fun cachedContext(): RemoteGeniusContext? = cached
+
+    /**
+     * Single-address Personal OS turn: sends spoken text + passive place signals to `POST /genius/turn`.
+     * Genius resolves the place, loads the right MCP servers, runs the LLM, records memory, and returns
+     * the concise spoken reply.
+     */
+    fun askTurn(
+        baseUrl: String,
+        deviceId: String,
+        text: String,
+        locale: String,
+        place: String? = null,
+        wifiSsid: String? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+    ): CommandOutcome {
+        val url = endpoint(baseUrl, "/genius/turn") ?: return CommandOutcome.Failed("bad Genius address")
+        val tzOffsetMin = ZonedDateTime.now().offset.totalSeconds / 60
+        val payload = buildJsonObject {
+            put("text", text)
+            put("device_id", deviceId)
+            put("device_kind", "mobile")
+            put("locale", locale)
+            put("tz_offset_minutes", tzOffsetMin)
+            if (!place.isNullOrBlank()) put("place", place)
+            if (!wifiSsid.isNullOrBlank()) put("wifi_ssid", wifiSsid)
+            if (latitude != null) put("latitude", latitude)
+            if (longitude != null) put("longitude", longitude)
+        }.toString()
+
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        return runCatching {
+            turnClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching CommandOutcome.Failed("Genius HTTP ${resp.code}")
+                val speech = parseTurnSpeech(resp.body?.string())
+                if (!speech.isNullOrBlank()) {
+                    CommandOutcome.Done(speech = speech, answered = true)
+                } else {
+                    CommandOutcome.Failed("empty Genius reply")
+                }
+            }
+        }.getOrElse { CommandOutcome.Failed("Genius unreachable") }
+    }
 
     /** Push one completed voice turn + optional passive place signal to Genius (best-effort, idempotent). */
     fun pushVoiceTurn(
@@ -141,8 +192,15 @@ class GeniusSyncClient @Inject constructor(@VoiceHttp http: OkHttpClient) {
 
     companion object {
         private const val TIMEOUT_S = 3L
+        private const val TURN_TIMEOUT_S = 60L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
+
+        fun parseTurnSpeech(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+            return (obj["speech"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        }
 
         fun endpoint(baseUrl: String, path: String): HttpUrl? {
             val trimmed = baseUrl.trim().trimEnd('/')
