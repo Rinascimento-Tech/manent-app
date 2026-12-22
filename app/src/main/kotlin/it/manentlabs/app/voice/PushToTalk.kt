@@ -194,30 +194,52 @@ class WearablePushToTalk @Inject constructor(
     private val hub: AudioHub,
     private val detectors: VoiceDetectors,
 ) {
-    private val recorder = PushToTalkRecorder()
+    private enum class Mode { NONE, HOLD, TAP }
 
-    val active: Boolean get() = recorder.active
+    private val recorder = PushToTalkRecorder()
+    @Volatile private var mode = Mode.NONE
+
+    val tapActive: Boolean get() = mode == Mode.TAP && recorder.active
 
     fun beginHold(): Boolean {
         val ok = recorder.start(WearablePcmStream(hub.open()))
+        mode = if (ok) Mode.HOLD else Mode.NONE
         if (ok) Log.i(TAG, "Push-to-Talk (hold) started") else Log.w(TAG, "Push-to-Talk could not open wearable stream")
         return ok
     }
 
     fun beginTap(onAutoComplete: (ShortArray?) -> Unit): Boolean {
         val vad = detectors.create()
-        val ok = recorder.start(WearablePcmStream(hub.open()), detector = vad, onAutoComplete = onAutoComplete)
+        val ok = recorder.start(WearablePcmStream(hub.open()), detector = vad) { pcm ->
+            mode = Mode.NONE
+            onAutoComplete(pcm)
+        }
+        mode = if (ok) Mode.TAP else Mode.NONE
         if (ok) Log.i(TAG, "Tap-to-Talk started (vad=${vad != null})") else Log.w(TAG, "Tap-to-Talk could not open wearable stream")
         return ok
     }
 
-    fun finish(): ShortArray? {
+    /** Ends a hold-to-talk capture; ignores spurious RELEASED events emitted after a tap on stock Omi 3.0.21. */
+    fun finishHold(): ShortArray? {
+        if (mode != Mode.HOLD) return null
+        mode = Mode.NONE
         val pcm = recorder.stopAndTake()
-        Log.i(TAG, "Push-to-Talk finished (${pcm?.size ?: 0} samples)")
+        Log.i(TAG, "Push-to-Talk (hold) finished (${pcm?.size ?: 0} samples)")
         return pcm
     }
 
-    fun cancel() = recorder.cancel()
+    fun finishTap(): ShortArray? {
+        if (mode != Mode.TAP) return null
+        mode = Mode.NONE
+        val pcm = recorder.stopAndTake()
+        Log.i(TAG, "Tap-to-Talk finished manually (${pcm?.size ?: 0} samples)")
+        return pcm
+    }
+
+    fun cancel() {
+        mode = Mode.NONE
+        recorder.cancel()
+    }
 
     private companion object {
         const val TAG = "Manent:PTT"

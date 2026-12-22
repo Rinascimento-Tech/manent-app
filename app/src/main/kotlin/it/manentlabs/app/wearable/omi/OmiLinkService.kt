@@ -95,15 +95,15 @@ class OmiLinkService : LifecycleService() {
                         // Hold (Press -> Release) = Push-to-Talk to Genius (ring / custom PTT firmware)
                         OmiButton.PRESSED -> pushToTalk.beginHold()
                         OmiButton.RELEASED -> {
-                            val pcm = pushToTalk.finish()
+                            val pcm = pushToTalk.finishHold()
                             if (pcm != null) {
                                 launch { dispatcher.dispatchPushToTalk(pcm) }
                             }
                         }
                         // 1 click = Tap-to-Talk to Genius (auto-stops after 550 ms silence, or tap again to send immediately)
                         OmiButton.TAP -> {
-                            if (pushToTalk.active) {
-                                val pcm = pushToTalk.finish()
+                            if (pushToTalk.tapActive) {
+                                val pcm = pushToTalk.finishTap()
                                 if (pcm != null) {
                                     launch { dispatcher.dispatchPushToTalk(pcm) }
                                 }
