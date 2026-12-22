@@ -13,6 +13,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
+import it.manentlabs.app.voice.CommandDispatcher
+import it.manentlabs.app.voice.WearablePushToTalk
 import it.manentlabs.app.wearable.RecorderControl
 import it.manentlabs.app.wearable.RecorderState
 import it.manentlabs.app.wearable.RecordingInput
@@ -37,6 +39,8 @@ class OmiLinkService : LifecycleService() {
     @Inject lateinit var link: OmiLink
     @Inject lateinit var wearable: Wearable
     @Inject lateinit var recorder: RecorderControl
+    @Inject lateinit var pushToTalk: WearablePushToTalk
+    @Inject lateinit var dispatcher: CommandDispatcher
 
     private var started = false
     private var observers: Job? = null
@@ -76,6 +80,7 @@ class OmiLinkService : LifecycleService() {
     }
 
     private fun finish() {
+        pushToTalk.cancel()
         observers?.cancel()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -84,7 +89,32 @@ class OmiLinkService : LifecycleService() {
     private fun observe() {
         observers = lifecycleScope.launch {
             launch { notifyStates() }
-            launch { link.buttons.filter { it == OmiButton.TAP }.collect { launch { onTap() } } }
+            launch {
+                link.buttons.collect { button ->
+                    when (button) {
+                        // Hold (Press -> Release) = Push-to-Talk to Genius
+                        OmiButton.PRESSED -> pushToTalk.begin()
+                        OmiButton.RELEASED -> {
+                            val pcm = pushToTalk.finish()
+                            if (pcm != null) {
+                                launch { dispatcher.dispatchPushToTalk(pcm) }
+                            }
+                        }
+                        // Double-click = start / stop continuous recording
+                        OmiButton.DOUBLE_TAP -> launch { onTap() }
+                        // Single-click = mark moment while recording (ignore when idle so accidental taps don't record)
+                        OmiButton.TAP -> {
+                            if (recorder.state.value is RecorderState.Active) {
+                                launch {
+                                    wearable.signal(
+                                        if (recorder.markMoment()) WearableSignal.MARKED else WearableSignal.FAILED,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             launch { runAllDay() }
         }
     }

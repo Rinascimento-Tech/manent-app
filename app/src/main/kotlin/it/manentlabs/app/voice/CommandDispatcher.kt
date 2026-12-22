@@ -113,6 +113,18 @@ class CommandDispatcher @Inject constructor(
         spokenReply(outcome, spokenAnswers.state.value)?.let(speaker::speak)
     }
 
+    /**
+     * Dispatches a Push-to-Talk utterance captured directly from the wearable button (no wake word).
+     * Routes to Genius/Agent when configured, otherwise to the first configured route.
+     */
+    suspend fun dispatchPushToTalk(pcm: ShortArray) {
+        val config = settings.state.value
+        val route = config.routes.firstOrNull { it.destination is Destination.Agent }
+            ?: config.routes.firstOrNull()
+            ?: Route(id = "ptt", wakeWord = "ptt", destination = Destination.Agent)
+        dispatch(route, pcm)
+    }
+
     private suspend fun carryOut(route: Route, pcm: ShortArray): CommandOutcome = when (val destination = route.destination) {
         Destination.HomeAssistant -> {
             val config = settings.state.value
