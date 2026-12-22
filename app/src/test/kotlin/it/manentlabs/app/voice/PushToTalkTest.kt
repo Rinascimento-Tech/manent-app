@@ -59,4 +59,25 @@ class PushToTalkTest {
         assertNull(ptt.stopAndTake())
         assertTrue(stream.stopped)
     }
+
+    @Test
+    fun `tap-to-talk auto-completes after speech and silence`() {
+        val stream = FakePcmStream()
+        val detector = object : it.manentlabs.app.audio.VoiceDetector {
+            override fun score(frame: ShortArray): Float = if (frame[0] > 0) 0.9f else 0.1f
+            override fun reset() = Unit
+            override fun close() = Unit
+        }
+        val ptt = PushToTalkRecorder(maxSamples = 160_000, minSamples = 512, endSilenceMs = 64, noSpeechMs = 500)
+        var captured: ShortArray? = null
+        assertTrue(ptt.start(stream, detector = detector) { captured = it })
+
+        // 1 speech frame (512 samples) + 2 quiet frames (64 ms)
+        stream.emit(ShortArray(512) { 100 })
+        stream.emit(ShortArray(1024) { 0 })
+
+        assertFalse(ptt.active)
+        assertTrue(stream.stopped)
+        assertTrue(captured != null && captured!!.size == 1536)
+    }
 }

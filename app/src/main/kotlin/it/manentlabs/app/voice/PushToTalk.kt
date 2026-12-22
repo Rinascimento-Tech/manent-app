@@ -7,109 +7,213 @@ import it.manentlabs.app.audio.AudioHub
 import it.manentlabs.app.audio.PcmFormat
 import it.manentlabs.app.audio.PcmSink
 import it.manentlabs.app.audio.PcmStream
+import it.manentlabs.app.audio.VoiceDetector
 import it.manentlabs.app.audio.WearablePcmStream
+import it.manentlabs.app.recording.VoiceDetectors
+import it.manentlabs.app.voice.capture.CapturePolicy
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Pure PCM accumulator for Push-to-Talk button presses: records 16 kHz mono
- * audio from [start] until [stopAndTake], capped at [MAX_SECONDS].
+ * Pure PCM accumulator for wearable button voice commands:
+ * - Hold-to-talk: [start] on press, [stopAndTake] on release.
+ * - Tap-to-talk: [start] with an optional [VoiceDetector] + [onAutoComplete] so
+ *   a single click starts listening and automatically ends after [endSilenceMs]
+ *   of silence (or immediately if the wearer taps again via [stopAndTake]).
  */
 class PushToTalkRecorder(
     private val maxSamples: Int = PcmFormat.SAMPLE_RATE * MAX_SECONDS,
     private val minSamples: Int = PcmFormat.SAMPLE_RATE / 5, // 200 ms minimum
+    private val endSilenceMs: Long = CapturePolicy.END_SILENCE_MS,
+    private val noSpeechMs: Long = CapturePolicy.NO_SPEECH_MS,
 ) {
     private val lock = Any()
     private var activeStream: PcmStream? = null
+    private var activeDetector: VoiceDetector? = null
     private var buffer = ShortArray(0)
     private var length = 0
 
     val active: Boolean get() = synchronized(lock) { activeStream != null }
 
-    fun start(stream: PcmStream): Boolean {
-        val old = synchronized(lock) {
-            val prev = activeStream
-            activeStream = null
+    fun start(
+        stream: PcmStream,
+        detector: VoiceDetector? = null,
+        onAutoComplete: ((ShortArray?) -> Unit)? = null,
+    ): Boolean {
+        cancel()
+        synchronized(lock) {
             buffer = ShortArray(maxSamples)
             length = 0
-            prev
         }
-        old?.stop()
+
+        val voiceFrame = ShortArray(VoiceDetector.FRAME_SAMPLES)
+        var voiceFilled = 0
+        var heardSpeech = false
+        var silenceSamples = 0L
 
         val started = stream.start(
             object : PcmSink {
                 override fun onPcm(pcm: ShortArray) {
+                    var autoResult: Pair<Boolean, ShortArray?>? = null
+                    var streamToStop: PcmStream? = null
+                    var detectorToClose: VoiceDetector? = null
+
                     synchronized(lock) {
                         if (activeStream !== stream) return
                         val space = buffer.size - length
-                        if (space <= 0) return
                         val n = minOf(pcm.size, space)
-                        pcm.copyInto(buffer, length, 0, n)
-                        length += n
+                        if (n > 0) {
+                            pcm.copyInto(buffer, length, 0, n)
+                            length += n
+                        }
+
+                        if (detector != null && onAutoComplete != null) {
+                            var i = 0
+                            while (i < pcm.size && autoResult == null) {
+                                val take = minOf(pcm.size - i, voiceFrame.size - voiceFilled)
+                                pcm.copyInto(voiceFrame, voiceFilled, i, i + take)
+                                voiceFilled += take
+                                i += take
+                                if (voiceFilled == voiceFrame.size) {
+                                    voiceFilled = 0
+                                    val prob = detector.score(voiceFrame)
+                                    when {
+                                        prob >= CapturePolicy.SPEECH_START -> {
+                                            heardSpeech = true
+                                            silenceSamples = 0
+                                        }
+                                        prob < CapturePolicy.SPEECH_END || !heardSpeech -> {
+                                            silenceSamples += VoiceDetector.FRAME_SAMPLES
+                                        }
+                                    }
+                                    val silenceMs = PcmFormat.samplesToMs(silenceSamples)
+                                    when {
+                                        heardSpeech && silenceMs >= endSilenceMs -> {
+                                            val taken = if (length >= minSamples) buffer.copyOf(length) else null
+                                            autoResult = true to taken
+                                        }
+                                        !heardSpeech && silenceMs >= noSpeechMs -> {
+                                            autoResult = true to null
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (autoResult == null && length >= buffer.size && onAutoComplete != null) {
+                            val taken = if (heardSpeech || detector == null) buffer.copyOf(length) else null
+                            autoResult = true to taken
+                        }
+
+                        if (autoResult != null) {
+                            streamToStop = activeStream
+                            detectorToClose = activeDetector
+                            activeStream = null
+                            activeDetector = null
+                            length = 0
+                            buffer = ShortArray(0)
+                        }
+                    }
+
+                    if (autoResult != null) {
+                        streamToStop?.stop()
+                        detectorToClose?.close()
+                        onAutoComplete?.invoke(autoResult!!.second)
                     }
                 }
 
                 override fun onLinkLost() {
+                    var detectorToClose: VoiceDetector? = null
                     synchronized(lock) {
                         if (activeStream === stream) {
+                            detectorToClose = activeDetector
                             activeStream = null
+                            activeDetector = null
                             length = 0
+                            buffer = ShortArray(0)
                         }
                     }
+                    detectorToClose?.close()
                 }
             },
         )
-        if (!started) return false
-        synchronized(lock) { activeStream = stream }
+        if (!started) {
+            detector?.close()
+            synchronized(lock) {
+                buffer = ShortArray(0)
+                length = 0
+            }
+            return false
+        }
+        synchronized(lock) {
+            activeStream = stream
+            activeDetector = detector
+        }
         return true
     }
 
     /** Stops recording and returns the captured PCM, or null if too short / not active. */
     fun stopAndTake(): ShortArray? {
-        val (stream, pcm) = synchronized(lock) {
+        val (stream, detector, pcm) = synchronized(lock) {
             val s = activeStream ?: return null
+            val d = activeDetector
             activeStream = null
+            activeDetector = null
             val taken = if (length >= minSamples) buffer.copyOf(length) else null
             length = 0
             buffer = ShortArray(0)
-            s to taken
+            Triple(s, d, taken)
         }
         stream.stop()
+        detector?.close()
         return pcm
     }
 
     fun cancel() {
-        val stream = synchronized(lock) {
+        val (stream, detector) = synchronized(lock) {
             val s = activeStream
+            val d = activeDetector
             activeStream = null
+            activeDetector = null
             length = 0
             buffer = ShortArray(0)
-            s
+            s to d
         }
         stream?.stop()
+        detector?.close()
     }
 
     companion object {
-        const val MAX_SECONDS = 15
+        const val MAX_SECONDS = 12
     }
 }
 
-/** Hilt singleton bridging [AudioHub] to [PushToTalkRecorder] for wearable PTT button events. */
+/** Hilt singleton bridging [AudioHub] to [PushToTalkRecorder] for wearable PTT / 1-click commands. */
 @Singleton
 class WearablePushToTalk @Inject constructor(
     private val hub: AudioHub,
+    private val detectors: VoiceDetectors,
 ) {
     private val recorder = PushToTalkRecorder()
 
-    fun begin(): Boolean {
+    val active: Boolean get() = recorder.active
+
+    fun beginHold(): Boolean {
         val ok = recorder.start(WearablePcmStream(hub.open()))
-        if (ok) Log.i(TAG, "Push-to-Talk started") else Log.w(TAG, "Push-to-Talk could not open wearable stream")
+        if (ok) Log.i(TAG, "Push-to-Talk (hold) started") else Log.w(TAG, "Push-to-Talk could not open wearable stream")
+        return ok
+    }
+
+    fun beginTap(onAutoComplete: (ShortArray?) -> Unit): Boolean {
+        val vad = detectors.create()
+        val ok = recorder.start(WearablePcmStream(hub.open()), detector = vad, onAutoComplete = onAutoComplete)
+        if (ok) Log.i(TAG, "Tap-to-Talk started (vad=${vad != null})") else Log.w(TAG, "Tap-to-Talk could not open wearable stream")
         return ok
     }
 
     fun finish(): ShortArray? {
         val pcm = recorder.stopAndTake()
-        Log.i(TAG, "Push-to-Talk released (${pcm?.size ?: 0} samples)")
+        Log.i(TAG, "Push-to-Talk finished (${pcm?.size ?: 0} samples)")
         return pcm
     }
 

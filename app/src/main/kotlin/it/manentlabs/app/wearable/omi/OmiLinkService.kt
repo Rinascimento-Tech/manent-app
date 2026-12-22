@@ -92,26 +92,34 @@ class OmiLinkService : LifecycleService() {
             launch {
                 link.buttons.collect { button ->
                     when (button) {
-                        // Hold (Press -> Release) = Push-to-Talk to Genius
-                        OmiButton.PRESSED -> pushToTalk.begin()
+                        // Hold (Press -> Release) = Push-to-Talk to Genius (ring / custom PTT firmware)
+                        OmiButton.PRESSED -> pushToTalk.beginHold()
                         OmiButton.RELEASED -> {
                             val pcm = pushToTalk.finish()
                             if (pcm != null) {
                                 launch { dispatcher.dispatchPushToTalk(pcm) }
                             }
                         }
-                        // Double-click = start / stop continuous recording
-                        OmiButton.DOUBLE_TAP -> launch { onTap() }
-                        // Single-click = mark moment while recording (ignore when idle so accidental taps don't record)
+                        // 1 click = Tap-to-Talk to Genius (auto-stops after 550 ms silence, or tap again to send immediately)
                         OmiButton.TAP -> {
-                            if (recorder.state.value is RecorderState.Active) {
-                                launch {
-                                    wearable.signal(
-                                        if (recorder.markMoment()) WearableSignal.MARKED else WearableSignal.FAILED,
-                                    )
+                            if (pushToTalk.active) {
+                                val pcm = pushToTalk.finish()
+                                if (pcm != null) {
+                                    launch { dispatcher.dispatchPushToTalk(pcm) }
                                 }
+                            } else {
+                                val started = pushToTalk.beginTap { pcm ->
+                                    if (pcm != null) {
+                                        lifecycleScope.launch { dispatcher.dispatchPushToTalk(pcm) }
+                                    } else {
+                                        wearable.signal(WearableSignal.FAILED)
+                                    }
+                                }
+                                wearable.signal(if (started) WearableSignal.STARTED else WearableSignal.FAILED)
                             }
                         }
+                        // 2 clicks = start / stop continuous recording
+                        OmiButton.DOUBLE_TAP -> launch { onTap() }
                     }
                 }
             }
