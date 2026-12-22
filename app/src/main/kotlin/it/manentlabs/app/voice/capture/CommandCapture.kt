@@ -12,7 +12,7 @@ object CapturePolicy {
     /** A word fires when its score reaches this. */
     const val WAKE_THRESHOLD = 0.5f
     const val NO_SPEECH_MS = 3_000L
-    const val END_SILENCE_MS = 900L
+    const val END_SILENCE_MS = 550L
     const val MAX_COMMAND_MS = 8_000L
     const val COOL_DOWN_MS = 2_000L
     const val SPEECH_START = 0.5f
@@ -27,7 +27,7 @@ object CapturePolicy {
  * While listening, audio is scored in 80 ms frames. When a word fires, that
  * frame starts the command, so a word and command said in one breath keep
  * the command's first syllables. The command then runs until speech has
- * been followed by 0.9 s of silence, or for 8 s at most; if nobody speaks
+ * been followed by 0.55 s of silence, or for 8 s at most; if nobody speaks
  * within 3 s it was a false start and is dropped. A detector score between
  * the start and end thresholds leaves the silence count as it is. After any
  * ending, wake words are ignored for 2 s.

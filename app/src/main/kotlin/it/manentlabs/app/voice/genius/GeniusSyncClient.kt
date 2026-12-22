@@ -37,6 +37,12 @@ data class RemoteGeniusContext(
     val omnesisMemories: List<String> = emptyList(),
 )
 
+/** Result of a single-hop audio turn (`POST /genius/audio-turn`): transcript + command outcome. */
+data class AudioTurnResult(
+    val text: String?,
+    val outcome: CommandOutcome,
+)
+
 /**
  * Lightweight edge-to-core sync client for a standalone Genius service (`POST /genius/events` and `GET /genius/context`).
  * Short timeouts (3s) so edge voice commands never stall when Genius is unreachable or offline.
@@ -111,6 +117,52 @@ class GeniusSyncClient @Inject constructor(@VoiceHttp http: OkHttpClient) {
                 }
             }
         }.getOrElse { CommandOutcome.Failed("Genius unreachable") }
+    }
+
+    /**
+     * Single-hop voice turn: streams raw WAV audio directly to `POST /genius/audio-turn` so Genius
+     * performs local STT + place routing + MCP execution in one roundtrip (no Omnesis gateway hop).
+     */
+    fun askAudioTurn(
+        baseUrl: String,
+        deviceId: String,
+        wavBytes: ByteArray,
+        locale: String,
+        place: String? = null,
+        wifiSsid: String? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+    ): AudioTurnResult {
+        val url = endpoint(baseUrl, "/genius/audio-turn")
+            ?: return AudioTurnResult(null, CommandOutcome.Failed("bad Genius address"))
+        val tzOffsetMin = ZonedDateTime.now().offset.totalSeconds / 60
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(wavBytes.toRequestBody(WAV_MEDIA))
+            .header("X-Genius-Device-Id", sanitizeHeader(deviceId))
+            .header("X-Genius-Device-Kind", "mobile")
+            .header("X-Genius-Locale", sanitizeHeader(locale))
+            .header("X-Genius-Tz-Offset", tzOffsetMin.toString())
+        if (!place.isNullOrBlank()) reqBuilder.header("X-Genius-Place", sanitizeHeader(place))
+        if (!wifiSsid.isNullOrBlank()) reqBuilder.header("X-Genius-Wifi-Ssid", sanitizeHeader(wifiSsid))
+        if (latitude != null) reqBuilder.header("X-Genius-Latitude", latitude.toString())
+        if (longitude != null) reqBuilder.header("X-Genius-Longitude", longitude.toString())
+
+        return runCatching {
+            turnClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@runCatching AudioTurnResult(null, CommandOutcome.Failed("Genius HTTP ${resp.code}"))
+                }
+                val raw = resp.body?.string()
+                val text = parseTurnField(raw, "text")
+                val speech = parseTurnField(raw, "speech")
+                when {
+                    !speech.isNullOrBlank() -> AudioTurnResult(text, CommandOutcome.Done(speech = speech, answered = true))
+                    text.isNullOrBlank() -> AudioTurnResult(null, CommandOutcome.NotUnderstood("nothing transcribed"))
+                    else -> AudioTurnResult(text, CommandOutcome.Failed("empty Genius reply"))
+                }
+            }
+        }.getOrElse { AudioTurnResult(null, CommandOutcome.Failed("Genius unreachable")) }
     }
 
     /** Push one completed voice turn + optional passive place signal to Genius (best-effort, idempotent). */
@@ -203,13 +255,19 @@ class GeniusSyncClient @Inject constructor(@VoiceHttp http: OkHttpClient) {
         private const val TIMEOUT_S = 3L
         private const val TURN_TIMEOUT_S = 60L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val WAV_MEDIA = "audio/wav".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
 
-        fun parseTurnSpeech(raw: String?): String? {
+        private fun sanitizeHeader(value: String): String =
+            value.trim().filter { it in '\u0020'..'\u007E' }
+
+        fun parseTurnField(raw: String?, field: String): String? {
             if (raw.isNullOrBlank()) return null
             val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
-            return (obj["speech"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            return (obj[field] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         }
+
+        fun parseTurnSpeech(raw: String?): String? = parseTurnField(raw, "speech")
 
         fun endpoint(baseUrl: String, path: String): HttpUrl? {
             val trimmed = baseUrl.trim().trimEnd('/')

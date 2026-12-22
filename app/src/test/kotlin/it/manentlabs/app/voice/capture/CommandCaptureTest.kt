@@ -48,13 +48,13 @@ class CommandCaptureTest {
     }
 
     @Test
-    fun `a command ends after speech and 900 ms of silence`() {
+    fun `a command ends after speech and 550 ms of silence`() {
         val events = push(audio(80, WAKE), audio(1_024, SPEECH), audio(2_000, QUIET))
         assertEquals(Event.Heard(0), events[0])
         val command = events[1] as Event.Command
         assertEquals(0, command.word)
-        // The firing frame, the speech, then silence up to the 900 ms that ended it (whole 32 ms frames).
-        val silence = 29 * 512
+        // The firing frame, the speech, then silence up to the 550 ms that ended it (whole 32 ms frames).
+        val silence = 18 * 512
         assertEquals(1280 + 16_384 + silence, command.pcm.size)
         assertEquals(WAKE, command.pcm[0])
         assertEquals(SPEECH, command.pcm[1280])

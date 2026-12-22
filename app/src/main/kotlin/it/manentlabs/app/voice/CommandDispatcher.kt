@@ -24,6 +24,7 @@ import it.manentlabs.app.voice.routes.Destination
 import it.manentlabs.app.voice.routes.Route
 import it.manentlabs.app.voice.routes.VoiceSettings
 import it.manentlabs.app.voice.transcribe.CommandTranscriber
+import it.manentlabs.app.voice.transcribe.Wav
 import it.manentlabs.app.voice.webhook.WebhookSender
 import it.manentlabs.app.wearable.Wearable
 import it.manentlabs.app.wearable.WearableSignal
@@ -152,78 +153,85 @@ class CommandDispatcher @Inject constructor(
         }
         Destination.Agent -> {
             val config = settings.state.value
-            val text = if (!config.agentReady) null else transcriber.transcribe(pcm)
-            when {
-                !config.agentReady -> CommandOutcome.Failed("Agent not set up")
-                text == null -> CommandOutcome.NotUnderstood("nothing transcribed")
-                else -> {
+            if (!config.agentReady) {
+                CommandOutcome.Failed("Agent not set up")
+            } else if (config.geniusPrimary && config.geniusUrl.isNotBlank()) {
+                // Single-hop Genius audio turn: zero Omnesis STT hop, zero duplicate placeResolver calls.
+                val signals = placeResolver.captureSignals()
+                val currentPlace = PlaceResolver.resolveFromSignals(
+                    placeObserver.allPlaces(config.knownPlaces),
+                    signals.wifiSsid,
+                    signals.latitude,
+                    signals.longitude,
+                )
+                val audioResult = geniusSync.askAudioTurn(
+                    baseUrl = config.geniusUrl,
+                    deviceId = "manent-android",
+                    wavBytes = Wav.of(pcm),
+                    locale = Locale.getDefault().toLanguageTag(),
+                    place = currentPlace,
+                    wifiSsid = signals.wifiSsid,
+                    latitude = signals.latitude,
+                    longitude = signals.longitude,
+                )
+                if (audioResult.outcome is CommandOutcome.Done && !audioResult.text.isNullOrBlank()) {
+                    dailyContext.record(audioResult.text, audioResult.outcome.speech, currentPlace)
+                }
+                audioResult.outcome
+            } else {
+                val text = transcriber.transcribe(pcm)
+                if (text == null) {
+                    CommandOutcome.NotUnderstood("nothing transcribed")
+                } else {
                     val currentPlace = placeObserver.resolveAndObserve(config.knownPlaces)
-                    if (config.geniusPrimary && config.geniusUrl.isNotBlank()) {
-                        val signals = placeResolver.captureSignals()
-                        val outcome = geniusSync.askTurn(
-                            baseUrl = config.geniusUrl,
-                            deviceId = "manent-android",
-                            text = text,
-                            locale = Locale.getDefault().toLanguageTag(),
-                            place = currentPlace,
-                            wifiSsid = signals.wifiSsid,
-                            latitude = signals.latitude,
-                            longitude = signals.longitude,
-                        )
-                        if (outcome is CommandOutcome.Done) {
-                            dailyContext.record(text, outcome.speech, currentPlace)
-                        }
-                        outcome
-                    } else {
-                        val (recentTurns, localEarlier) = dailyContext.snapshotContext()
-                        val localHints = geniusProfile.promptHints()
-                        // Zero-latency read from cached remote snapshot; refreshed asynchronously after the turn.
-                        val remote = if (config.geniusUrl.isNotBlank()) geniusSync.cachedContext() else null
-                        val effectivePlace = currentPlace ?: remote?.currentPlace
-                        val mergedHints = (localHints + remote?.profileHints.orEmpty() + remote?.omnesisMemories.orEmpty()).distinct()
-                        val mergedEarlier = (localEarlier + remote?.earlierDayNotes.orEmpty()).distinct().takeLast(6)
-                        val servers = config.mcpServers.map { McpServerConfig(it, settings.resolveMcpToken(it)) }
-                        val outcome = agent.run(
-                            address = config.agentUrl,
-                            apiKey = settings.agentKey(),
-                            configuredModel = config.agentModel,
-                            text = text,
-                            locale = Locale.getDefault().toLanguageTag(),
-                            includePhoneTools = config.agentPhoneTools,
-                            phoneTools = phoneTools,
-                            mcpServers = servers,
-                            fastMode = config.agentFastMode,
-                            currentPlace = effectivePlace,
-                            recentTurns = recentTurns,
-                            earlierDayNotes = mergedEarlier,
-                            profileHints = mergedHints,
-                        )
-                        geniusProfile.observe(text, effectivePlace)
-                        if (outcome is CommandOutcome.Done) {
-                            dailyContext.record(text, outcome.speech, effectivePlace)
-                            val geniusUrl = config.geniusUrl
-                            val speech = outcome.speech
-                            if (geniusUrl.isNotBlank()) {
-                                val signals = placeResolver.captureSignals()
-                                syncScope.launch {
-                                    if (!speech.isNullOrBlank()) {
-                                        geniusSync.pushVoiceTurn(
-                                            baseUrl = geniusUrl,
-                                            deviceId = "manent-android",
-                                            userText = text,
-                                            assistantText = speech,
-                                            place = effectivePlace,
-                                            wifiSsid = signals.wifiSsid,
-                                            latitude = signals.latitude,
-                                            longitude = signals.longitude,
-                                        )
-                                    }
-                                    geniusSync.refreshContext(geniusUrl, currentPlace = effectivePlace)
+                    val (recentTurns, localEarlier) = dailyContext.snapshotContext()
+                    val localHints = geniusProfile.promptHints()
+                    // Zero-latency read from cached remote snapshot; refreshed asynchronously after the turn.
+                    val remote = if (config.geniusUrl.isNotBlank()) geniusSync.cachedContext() else null
+                    val effectivePlace = currentPlace ?: remote?.currentPlace
+                    val mergedHints = (localHints + remote?.profileHints.orEmpty() + remote?.omnesisMemories.orEmpty()).distinct()
+                    val mergedEarlier = (localEarlier + remote?.earlierDayNotes.orEmpty()).distinct().takeLast(6)
+                    val servers = config.mcpServers.map { McpServerConfig(it, settings.resolveMcpToken(it)) }
+                    val outcome = agent.run(
+                        address = config.agentUrl,
+                        apiKey = settings.agentKey(),
+                        configuredModel = config.agentModel,
+                        text = text,
+                        locale = Locale.getDefault().toLanguageTag(),
+                        includePhoneTools = config.agentPhoneTools,
+                        phoneTools = phoneTools,
+                        mcpServers = servers,
+                        fastMode = config.agentFastMode,
+                        currentPlace = effectivePlace,
+                        recentTurns = recentTurns,
+                        earlierDayNotes = mergedEarlier,
+                        profileHints = mergedHints,
+                    )
+                    geniusProfile.observe(text, effectivePlace)
+                    if (outcome is CommandOutcome.Done) {
+                        dailyContext.record(text, outcome.speech, effectivePlace)
+                        val geniusUrl = config.geniusUrl
+                        val speech = outcome.speech
+                        if (geniusUrl.isNotBlank()) {
+                            val signals = placeResolver.captureSignals()
+                            syncScope.launch {
+                                if (!speech.isNullOrBlank()) {
+                                    geniusSync.pushVoiceTurn(
+                                        baseUrl = geniusUrl,
+                                        deviceId = "manent-android",
+                                        userText = text,
+                                        assistantText = speech,
+                                        place = effectivePlace,
+                                        wifiSsid = signals.wifiSsid,
+                                        latitude = signals.latitude,
+                                        longitude = signals.longitude,
+                                    )
                                 }
+                                geniusSync.refreshContext(geniusUrl, currentPlace = effectivePlace)
                             }
                         }
-                        outcome
                     }
+                    outcome
                 }
             }
         }
